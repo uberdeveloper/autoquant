@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""LOCAL BRIDGE — connects the dashboard's Chat tab to the local claude CLI.
+"""LOCAL BRIDGE — connects the dashboard's Chat tab to a local coder +
+reviewer pipeline (opencode CLI).
 
-The claude CLI does everything (model, auth via the user's subscription,
-conversation memory via --resume); this server only formats and saves
-transcripts under the repo's data/chat/. Runs on 127.0.0.1 by default —
-not meant for public exposure.
+Every message runs twice: the coder model drafts the answer, then the
+reviewer model returns the corrected reply (the draft is kept if the review
+stage fails). The bridge formats prompts, serves the charts the coder
+generates under data/chat/attachments/, and saves transcripts under
+data/chat/. Runs on 127.0.0.1 by default — not meant for public exposure.
 
     uv run python local_bridge.py [--port 8787]
 
@@ -28,11 +30,22 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
 DIGEST_PATH = ROOT / "frontend" / "src" / "content" / "snapshot.json"
 CHAT_DIR = ROOT / "data" / "chat"
+ATTACHMENTS_DIR = CHAT_DIR / "attachments"
+# coder drafts the answer (tools on: it may generate charts); the reviewer
+# only corrects text. Defaults are opencode free-tier models verified to
+# answer with the local opencode auth (2026-11-30) — the opencode-go
+# gateway models reject this key with "This API key can't call models".
+# Override with AUTOQUANT_CHAT_CODER / AUTOQUANT_CHAT_REVIEWER.
+CODER_MODEL = os.environ.get(
+    "AUTOQUANT_CHAT_CODER", "opencode/deepseek-v4.1-flash-free")
+REVIEWER_MODEL = os.environ.get(
+    "AUTOQUANT_CHAT_REVIEWER", "opencode/mimo-v2.6-flash-free")
 TIMEOUT_S = 300
 TITLE_MAX = 60
 MAX_MESSAGE_CHARS = 16_000
@@ -104,42 +117,49 @@ async def limit_body(request: Request, call_next):
 
 
 class CLIError(Exception):
-    """The claude CLI failed (nonzero exit / is_error / unparseable output)."""
+    """The opencode CLI failed (nonzero exit / empty / unusable output)."""
 
 
-def build_claude_args(message: str, session_id: str | None) -> list[str]:
-    """claude CLI argv: --resume continues a session's full memory."""
-    args = []
-    if session_id:
-        args += ["--resume", session_id]
-    args += ["-p", message, "--output-format", "json"]
+def build_opencode_args(message: str, model: str, auto: bool) -> list[str]:
+    """opencode CLI argv; --auto lets the coder run tools (charts)."""
+    args = ["run", "--model", model]
+    if auto:
+        args.append("--auto")
+    args.append(message)
     return args
 
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def parse_reply(stdout: str) -> dict:
-    """Extract {reply, sessionId} from the CLI's JSON output."""
-    try:
-        data = json.loads(stdout)
-    except json.JSONDecodeError as exc:
-        raise CLIError(f"unparseable CLI output: {exc}") from exc
-    if data.get("is_error"):
-        raise CLIError(str(data.get("result") or "CLI reported an error"))
-    reply = data.get("result")
-    if not isinstance(reply, str) or not reply.strip():
+    """The CLI's default output is the reply text itself. opencode prints
+    failure banners (ANSI-styled) and still exits 0 when piped, so a
+    banner must be detected here before it becomes a saved reply."""
+    text = ANSI_RE.sub("", stdout).strip()
+    if not text:
         raise CLIError("CLI returned an empty reply")
-    return {"reply": reply, "sessionId": data.get("session_id")}
+    lines = text.splitlines()
+    error_line = next(
+        (ln for ln in lines if ln.startswith("Error:")), None)
+    if error_line and (lines[0].startswith("> ")
+                       or text.startswith("Error:")):
+        raise CLIError(
+            "CLI reported an error: "
+            f"{error_line.removeprefix('Error: ').strip()}")
+    return {"reply": text, "sessionId": None}
 
 
-async def run_claude(message: str, session_id: str | None) -> dict:
-    """Spawn the claude CLI and parse its JSON output."""
+async def run_opencode(message: str, model: str, auto: bool = False) -> dict:
+    """Spawn the opencode CLI and return its reply text."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            "claude", *build_claude_args(message, session_id),
+            "opencode", *build_opencode_args(message, model, auto),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
     except FileNotFoundError as exc:
-        raise CLIError("claude CLI not found on PATH") from exc
+        raise CLIError("opencode CLI not found on PATH") from exc
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), TIMEOUT_S)
     except asyncio.TimeoutError:
@@ -151,11 +171,55 @@ async def run_claude(message: str, session_id: str | None) -> dict:
             except ProcessLookupError:
                 pass
         await proc.wait()
-        raise CLIError(f"claude CLI timed out after {TIMEOUT_S}s") from None
+        raise CLIError(f"opencode CLI timed out after {TIMEOUT_S}s") from None
     if proc.returncode != 0:
         raise CLIError((stderr or b"").decode(errors="ignore")[-300:]
-                       or f"claude CLI exited {proc.returncode}")
+                       or f"opencode CLI exited {proc.returncode}")
     return parse_reply(stdout.decode(errors="ignore"))
+
+
+REVIEW_PROMPT = (
+    "You are the reviewer in a coder-reviewer pipeline. The user asked:\n"
+    "{question}\n\n"
+    "The coder drafted this reply:\n{draft}\n\n"
+    "Check the draft for correctness and grounding — wrong numbers, "
+    "unsupported claims, broken chart references. Return the final reply "
+    "to show the user: the draft with problems fixed, or unchanged if it "
+    "is sound. Do not add meta-commentary about the review."
+)
+
+
+async def run_chat(message: str, question: str) -> dict:
+    """Coder drafts, reviewer corrects; a reviewer failure keeps the draft."""
+    draft = (await run_opencode(message, CODER_MODEL, auto=True))["reply"]
+    review_prompt = REVIEW_PROMPT.format(
+        question=question[:MAX_MESSAGE_CHARS],
+        draft=draft[:MAX_MESSAGE_CHARS])
+    try:
+        reviewed = await run_opencode(review_prompt, REVIEWER_MODEL)
+        reply = reviewed["reply"]
+    except CLIError as exc:
+        log.warning("reviewer stage failed, keeping the coder draft: %s", exc)
+        reply = draft
+    return {"reply": reply, "sessionId": None}
+
+
+def link_attachments(reply: str, base_url: str) -> str:
+    """Make chart image links absolute against the bridge's own origin,
+    so the browser fetches them from the bridge and not the dashboard."""
+    return reply.replace("](/attachments/", f"]({base_url}attachments/")
+
+
+CHART_RULES = (
+    "--- CHARTS ---\n"
+    "When the user asks for a chart or plot (equity curve, drawdown, "
+    "underwater plot, heatmap, or any other visualization), build it from "
+    "the repo's own data: write and run a small matplotlib script, save "
+    "the PNG to data/chat/attachments/<descriptive-unique-name>.png, and "
+    "embed it in the reply with exactly\n"
+    "![<title>](/attachments/<descriptive-unique-name>.png)\n"
+    "Never embed or reference any other image path."
+)
 
 
 def seed_message(message: str, digest: str, history: str = "") -> str:
@@ -163,9 +227,10 @@ def seed_message(message: str, digest: str, history: str = "") -> str:
     earlier = (f"--- EARLIER TURNS ---\n{history}\n"
                "--- END EARLIER TURNS ---\n\n" if history else "")
     return (
-        "You are AutoQuant's research assistant. Answer only from the "
-        "research snapshot below — if something is not in it, say so; "
-        "never invent results, metrics, or citations.\n\n"
+        "You are AutoQuant's research assistant. Base claims only on the "
+        "research snapshot below and the repo's own files — if something is "
+        "not there, say so; never invent results, metrics, or citations.\n\n"
+        f"{CHART_RULES}\n\n"
         f"--- RESEARCH SNAPSHOT ---\n{digest}\n--- END SNAPSHOT ---\n\n"
         f"{earlier}{message}"
     )
@@ -206,15 +271,6 @@ def _digest_text() -> str:
         f"Specs include: {specs}. "
         f"Catalog: {w.get('catalogCount', 0)} data series."
     )
-
-
-def resumable(session_id: str | None) -> bool:
-    """claude --resume only accepts the UUID ids its own sessions carry."""
-    try:
-        uuid.UUID(session_id or "")
-    except ValueError:
-        return False
-    return True
 
 
 def history_text(session_id: str | None) -> str:
@@ -339,38 +395,24 @@ def chat_transcript(session_id: str) -> dict:
 
 
 @app.post("/api/chat")
-async def chat(body: ChatBody) -> dict:
+async def chat(body: ChatBody, request: Request) -> dict:
     if not body.message.strip():
         raise HTTPException(400, "message must not be empty")
     if body.sessionId is not None and not SESSION_ID.match(body.sessionId):
         raise HTTPException(400, "invalid session id")
-    resume = body.sessionId if resumable(body.sessionId) else None
-    if body.sessionId is None:
-        message = seed_message(body.message, load_digest())
-    elif resume is None:
-        # saved under an id --resume rejects: replay the turns instead
-        message = seed_message(body.message, load_digest(),
-                               history_text(body.sessionId))
-    else:
-        message = body.message
+    question = body.message.strip()
+    session_id = body.sessionId or uuid.uuid4().hex[:16]
+    # the CLI thread has no resumable id here: conversation memory is
+    # replayed from the saved transcript on every turn
+    message = seed_message(question, load_digest(), history_text(session_id))
     try:
-        out = await run_claude(message, resume)
+        out = await run_chat(message, question)
     except CLIError as exc:
-        if resume is None or "timed out" in str(exc):
-            raise HTTPException(502, str(exc)) from exc
-        # A structurally valid UUID the CLI no longer knows must not brick
-        # the thread: replay the saved transcript into a fresh session.
-        message = seed_message(body.message, load_digest(),
-                               history_text(body.sessionId))
-        try:
-            out = await run_claude(message, None)
-        except CLIError as retry_exc:
-            raise HTTPException(502, str(retry_exc)) from retry_exc
-        out["sessionId"] = body.sessionId
-    if resume is None and body.sessionId is not None:
-        out["sessionId"] = body.sessionId
-    with _save_lock(out["sessionId"] or ""):
-        record_turn(out["sessionId"], body.message.strip(), out["reply"])
+        raise HTTPException(502, str(exc)) from exc
+    out["reply"] = link_attachments(out["reply"], str(request.base_url))
+    out["sessionId"] = session_id
+    with _save_lock(session_id):
+        record_turn(session_id, question, out["reply"])
     return out
 
 
@@ -379,6 +421,9 @@ def main_with(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args(argv)
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    app.mount("/attachments", StaticFiles(directory=ATTACHMENTS_DIR),
+              name="attachments")
     import uvicorn
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
