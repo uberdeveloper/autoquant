@@ -635,6 +635,33 @@ class TestAppendLeaderboard:
         assert row["verdict"] == "unknown"
 
 
+class TestRecordToRunsDb:
+    def test_persists_max_drawdown_from_metrics(self, tmp_path):
+        import runs_db
+
+        spec = {
+            "data": {"bar": "1d", "start": "2020-01-01", "end": "2021-01-01"},
+            "signal": {}, "rules": {}, "costs": {},
+            "verdict": {"status": "REPLICATED"},
+        }
+        out = {
+            "slug": "drawdown-strat",
+            "full": {"cagr": 0.1, "sharpe": 0.8, "max_dd": -0.25},
+            "gross": {"sharpe": 0.9},
+            "in_sample": {}, "out_of_sample": {}, "benchmark_bh": {},
+            "null_test": {"beats_null_95": True},
+        }
+        db_path = tmp_path / "runs.duckdb"
+
+        backtest.record_to_runs_db(spec, out, run_type="original",
+                                   data_source="SPY", db_path=db_path)
+
+        conn = runs_db.get_connection(db_path)
+        row = runs_db.get_strategy_runs(conn, "drawdown-strat")[0]
+        conn.close()
+        assert row["max_drawdown"] == -0.25
+
+
 class TestCatalogUniverse:
     def test_load_prices_dispatches_prefixed_ids_to_catalog(self, tmp_path, monkeypatch):
         seen = {}
