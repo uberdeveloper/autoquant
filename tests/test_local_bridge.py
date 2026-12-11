@@ -1,6 +1,7 @@
-"""Tests for local_bridge.py — the local CLI chat bridge. The claude CLI is
-never invoked in tests; only arg/parse/format logic and the FastAPI handlers
-with the runner monkeypatched."""
+"""Tests for local_bridge.py — the local chat bridge. Each message runs
+through a coder + reviewer pipeline via the opencode CLI; the CLI is never
+invoked in tests, only arg/parse/format logic and the FastAPI handlers with
+the runner monkeypatched."""
 import asyncio
 import importlib.util
 import json
@@ -21,35 +22,58 @@ def load_module():
 
 
 class TestArgs:
-    def test_first_message_has_no_resume(self):
+    def test_coder_gets_the_coder_model_and_tool_use(self):
         ws = load_module()
-        args = ws.build_claude_args("hello", None)
-        assert args == ["-p", "hello", "--output-format", "json"]
+        args = ws.build_opencode_args("hello", ws.CODER_MODEL, auto=True)
+        assert args == ["run", "--model", ws.CODER_MODEL, "--auto", "hello"]
 
-    def test_resume_appends_session_flag(self):
+    def test_reviewer_runs_without_tool_use(self):
         ws = load_module()
-        args = ws.build_claude_args("follow-up", "abc-123")
-        assert args[:2] == ["--resume", "abc-123"]
-        assert "-p" in args and "follow-up" in args
-        assert args[-1] == "json"
+        args = ws.build_opencode_args("review this", ws.REVIEWER_MODEL,
+                                      auto=False)
+        assert args == ["run", "--model", ws.REVIEWER_MODEL,
+                        "review this"]
 
 
 class TestParse:
-    def test_valid_json_reply(self):
+    def test_plain_text_reply_passes_through(self):
         ws = load_module()
-        out = json.dumps({"result": "PONG", "session_id": "abc"})
-        assert ws.parse_reply(out) == {"reply": "PONG", "sessionId": "abc"}
+        out = ws.parse_reply("7 backtests\n")
+        assert out == {"reply": "7 backtests", "sessionId": None}
 
-    def test_error_flag_raises(self):
+    def test_whitespace_only_output_raises(self):
         ws = load_module()
-        out = json.dumps({"result": "boom", "is_error": True})
+        with pytest.raises(ws.CLIError, match="empty"):
+            ws.parse_reply("  \n  ")
+
+    def test_ansi_error_banner_raises(self):
+        """opencode prints failure banners (ANSI-styled) and exits 0 when
+        piped; a banner must never become the saved reply."""
+        ws = load_module()
+        banner = (
+            "\x1b[0m\n> build · deepseek-v4.1-flash\n\x1b[0m\n"
+            "\x1b[91m\x1b[1mError: \x1b[0mThis API key can't call models\n"
+        )
+        with pytest.raises(ws.CLIError, match="can't call models"):
+            ws.parse_reply(banner)
+
+    def test_bare_error_line_raises(self):
+        ws = load_module()
         with pytest.raises(ws.CLIError, match="boom"):
-            ws.parse_reply(out)
+            ws.parse_reply("Error: boom\n")
 
-    def test_torn_output_raises(self):
+    def test_reply_mentioning_errors_still_passes(self):
+        """A genuine answer that discusses errors is not a banner."""
         ws = load_module()
-        with pytest.raises(ws.CLIError):
-            ws.parse_reply("not json at all")
+        out = ws.parse_reply(
+            "The run failed with Error: timeout after 300s. "
+            "See results/failed.jsonl.\n")
+        assert out["reply"].startswith("The run failed")
+
+    def test_ansi_is_stripped_from_clean_replies(self):
+        ws = load_module()
+        out = ws.parse_reply("\x1b[1mbold-ish\x1b[0m answer\n")
+        assert out == {"reply": "bold-ish answer", "sessionId": None}
 
 
 class TestHistory:
@@ -127,6 +151,14 @@ class TestSeedContext:
         msg = ws.seed_message("and now?", "DIGEST", "User: ping")
         assert "User: ping" in msg and "DIGEST" in msg
 
+    def test_seed_tells_the_model_how_to_serve_charts(self, tmp_path):
+        ws = load_module()
+        msg = ws.seed_message("show the equity curve", "DIGEST")
+        assert "data/chat/attachments/" in msg
+        assert "![<title>](/attachments/" in msg
+        for chart in ("equity curve", "drawdown", "underwater", "heatmap"):
+            assert chart in msg
+
 
 class TestAPI:
     """Handlers called directly (no HTTP layer) with the runner monkeypatched."""
@@ -134,49 +166,119 @@ class TestAPI:
     def setup_method(self):
         self.ws = load_module()
 
+    def request(self):
+        from starlette.requests import Request
+        return Request({
+            "type": "http", "method": "POST", "path": "/api/chat",
+            "headers": [(b"host", b"127.0.0.1:8787")],
+            "query_string": b"", "server": ("127.0.0.1", 8787),
+        })
+
     def call(self, monkeypatch, body, runner, tmp_path):
         monkeypatch.setattr(self.ws, "CHAT_DIR", tmp_path / "chat")
-        monkeypatch.setattr(self.ws, "run_claude", runner)
+        monkeypatch.setattr(self.ws, "run_chat", runner)
         monkeypatch.setattr(self.ws, "load_digest", lambda: "DIGEST")
-        return asyncio.run(self.ws.chat(self.ws.ChatBody(**body)))
+        return asyncio.run(
+            self.ws.chat(self.ws.ChatBody(**body), self.request()))
 
     def test_chat_roundtrip(self, monkeypatch, tmp_path):
         calls = []
 
-        async def runner(msg, session_id):
-            calls.append((msg, session_id))
-            return {"reply": "PONG", "sessionId": "abc"}
+        async def runner(message, question):
+            calls.append((message, question))
+            return {"reply": "PONG", "sessionId": None}
 
         out = self.call(monkeypatch, {"message": "hi"}, runner, tmp_path)
-        assert out == {"reply": "PONG", "sessionId": "abc"}
-        assert calls[0][1] is None  # first turn: no resume
+        assert out["reply"] == "PONG"
+        assert calls[0][1] == "hi"  # the reviewer sees the raw question
         assert "DIGEST" in calls[0][0] and "hi" in calls[0][0]  # seeded
 
-    def test_transcript_saves_the_question_without_the_digest(
+    def test_new_chats_get_a_session_id_and_are_saved(
             self, monkeypatch, tmp_path):
-        async def runner(msg, session_id):
-            return {"reply": "PONG", "sessionId": "abc"}
+        async def runner(message, question):
+            return {"reply": "PONG", "sessionId": None}
 
-        self.call(monkeypatch, {"message": "hi"}, runner, tmp_path)
-        chat = self.ws.load_chat("abc")
+        out = self.call(monkeypatch, {"message": "hi"}, runner, tmp_path)
+        assert self.ws.SESSION_ID.match(out["sessionId"])
+        chat = self.ws.load_chat(out["sessionId"])
         assert [m["text"] for m in chat["messages"]] == ["hi", "PONG"]
         assert chat["title"] == "hi"
 
+    def test_continuing_a_conversation_replays_the_transcript(
+            self, monkeypatch, tmp_path):
+        calls = []
+        ws = self.ws
+        monkeypatch.setattr(ws, "CHAT_DIR", tmp_path / "chat")
+        ws.save_turn("browser-test", "user", "ping")
+        ws.save_turn("browser-test", "assistant", "PONG from the test bridge")
+
+        async def runner(message, question):
+            calls.append((message, question))
+            return {"reply": "PONG", "sessionId": None}
+
+        monkeypatch.setattr(ws, "run_chat", runner)
+        monkeypatch.setattr(ws, "load_digest", lambda: "DIGEST")
+        out = asyncio.run(ws.chat(
+            ws.ChatBody(message="why?", sessionId="browser-test"),
+            self.request()))
+
+        message, question = calls[0]
+        assert question == "why?"
+        assert "DIGEST" in message
+        assert "PONG from the test bridge" in message  # context kept
+        assert "why?" in message
+        assert out["sessionId"] == "browser-test"  # same thread, not a new one
+        assert [m["text"] for m in ws.load_chat("browser-test")["messages"]] \
+            == ["ping", "PONG from the test bridge", "why?", "PONG"]
+
+    def test_replay_keeps_the_newest_turns_within_the_cap(self, monkeypatch,
+                                                          tmp_path):
+        ws = self.ws
+        monkeypatch.setattr(ws, "CHAT_DIR", tmp_path / "chat")
+        monkeypatch.setattr(ws, "REPLAY_MAX_CHARS", 40)
+        ws.save_turn("browser-test", "user", "old question " * 10)
+        ws.save_turn("browser-test", "assistant", "fresh answer")
+
+        history = ws.history_text("browser-test")
+        assert "fresh answer" in history
+        assert "old question" not in history
+
     def test_history_failure_does_not_lose_the_reply(
             self, monkeypatch, tmp_path):
-        async def runner(msg, session_id):
-            return {"reply": "PONG", "sessionId": "abc"}
+        async def runner(message, question):
+            return {"reply": "PONG", "sessionId": None}
 
         monkeypatch.setattr(self.ws, "CHAT_DIR", tmp_path / "chat")
-        monkeypatch.setattr(self.ws, "run_claude", runner)
+        monkeypatch.setattr(self.ws, "run_chat", runner)
         monkeypatch.setattr(self.ws, "load_digest", lambda: "DIGEST")
 
         def broken(*args, **kwargs):
             raise OSError("disk full")
 
         monkeypatch.setattr(self.ws, "save_turn", broken)
-        out = asyncio.run(self.ws.chat(self.ws.ChatBody(message="hi")))
-        assert out == {"reply": "PONG", "sessionId": "abc"}
+        out = asyncio.run(self.ws.chat(self.ws.ChatBody(message="hi"),
+                                       self.request()))
+        assert out["reply"] == "PONG"
+
+    def test_attachment_links_become_absolute_bridge_urls(
+            self, monkeypatch, tmp_path):
+        async def runner(message, question):
+            return {"reply": "![equity curve](/attachments/equity.png)",
+                    "sessionId": None}
+
+        out = self.call(monkeypatch, {"message": "chart"}, runner, tmp_path)
+        assert out["reply"] == ("![equity curve]"
+                                "(http://127.0.0.1:8787/attachments/"
+                                "equity.png)")
+
+    def test_replied_links_that_are_already_absolute_are_kept(
+            self, monkeypatch, tmp_path):
+        async def runner(message, question):
+            return {"reply": "![x](https://elsewhere/img.png)",
+                    "sessionId": None}
+
+        out = self.call(monkeypatch, {"message": "chart"}, runner, tmp_path)
+        assert out["reply"] == "![x](https://elsewhere/img.png)"
 
     def test_chats_endpoint_lists_saved_conversations(
             self, monkeypatch, tmp_path):
@@ -205,107 +307,13 @@ class TestAPI:
             self.ws.chat_transcript("../../etc/passwd")
         assert raised.value.status_code == 400
 
-    def test_second_turn_resumes_session_verbatim(self, monkeypatch,
-                                                  tmp_path):
-        calls = []
-        session_id = "b8aff7a7-a46c-4de4-86ec-61085a56ffa1"
-
-        async def runner(msg, session_id):
-            calls.append((msg, session_id))
-            return {"reply": "ok", "sessionId": session_id or "abc"}
-
-        self.call(monkeypatch, {"message": "hi"}, runner, tmp_path)
-        self.call(monkeypatch, {"message": "more", "sessionId": session_id},
-                  runner, tmp_path)
-        assert calls[-1] == ("more", session_id)  # verbatim: no re-seed
-
-    def test_unresumable_session_id_replays_the_transcript(self, monkeypatch,
-                                                           tmp_path):
-        """A transcript the CLI cannot --resume must not 502 the user."""
-        calls = []
-        ws = self.ws
-        monkeypatch.setattr(ws, "CHAT_DIR", tmp_path / "chat")
-        ws.save_turn("browser-test", "user", "ping")
-        ws.save_turn("browser-test", "assistant", "PONG from the test bridge")
-
-        async def runner(msg, session_id):
-            calls.append((msg, session_id))
-            return {"reply": "PONG", "sessionId":
-                    "b8aff7a7-a46c-4de4-86ec-61085a56ffa1"}
-
-        monkeypatch.setattr(ws, "run_claude", runner)
-        monkeypatch.setattr(ws, "load_digest", lambda: "DIGEST")
-        out = asyncio.run(
-            ws.chat(ws.ChatBody(message="why?", sessionId="browser-test")))
-
-        msg, resumed = calls[0]
-        assert resumed is None  # never handed to --resume
-        assert "DIGEST" in msg
-        assert "PONG from the test bridge" in msg  # context kept
-        assert "why?" in msg
-        assert out["sessionId"] == "browser-test"  # same thread, not a new one
-        assert [m["text"] for m in ws.load_chat("browser-test")["messages"]] \
-            == ["ping", "PONG from the test bridge", "why?", "PONG"]
-
-    def test_replay_keeps_the_newest_turns_within_the_cap(self, monkeypatch,
-                                                          tmp_path):
-        ws = self.ws
-        monkeypatch.setattr(ws, "CHAT_DIR", tmp_path / "chat")
-        monkeypatch.setattr(ws, "REPLAY_MAX_CHARS", 40)
-        ws.save_turn("browser-test", "user", "old question " * 10)
-        ws.save_turn("browser-test", "assistant", "fresh answer")
-
-        history = ws.history_text("browser-test")
-        assert "fresh answer" in history
-        assert "old question" not in history
-
     def test_cli_failure_maps_to_502(self, monkeypatch, tmp_path):
-        async def runner(msg, session_id):
+        async def runner(message, question):
             raise self.ws.CLIError("boom from cli")
         with pytest.raises(HTTPException) as raised:
             self.call(monkeypatch, {"message": "hi"}, runner, tmp_path)
         assert raised.value.status_code == 502
         assert "boom" in raised.value.detail
-
-    def test_dead_uuid_session_replays_instead_of_502(self, monkeypatch,
-                                                      tmp_path):
-        """A UUID whose CLI session is gone must not brick the chat."""
-        ws = self.ws
-        monkeypatch.setattr(ws, "CHAT_DIR", tmp_path / "chat")
-        sid = "b8aff7a7-a46c-4de4-86ec-61085a56ffa1"
-        ws.save_turn(sid, "user", "ping")
-        ws.save_turn(sid, "assistant", "PONG")
-        calls = []
-
-        async def runner(msg, session_id):
-            calls.append((msg, session_id))
-            if session_id is not None:
-                raise ws.CLIError("No conversation found with session ID")
-            return {"reply": "PONG2", "sessionId": "fresh-uuid"}
-
-        monkeypatch.setattr(ws, "run_claude", runner)
-        monkeypatch.setattr(ws, "load_digest", lambda: "DIGEST")
-        out = asyncio.run(ws.chat(ws.ChatBody(message="why?", sessionId=sid)))
-        assert [c[1] for c in calls] == [sid, None]  # retried without resume
-        assert "PONG" in calls[1][0] and "why?" in calls[1][0]  # replayed
-        assert out["sessionId"] == sid  # same thread, not a new one
-        assert [m["text"] for m in ws.load_chat(sid)["messages"]] \
-            == ["ping", "PONG", "why?", "PONG2"]
-
-    def test_timeout_is_not_retried(self, monkeypatch, tmp_path):
-        calls = []
-
-        async def runner(msg, session_id):
-            calls.append(session_id)
-            raise self.ws.CLIError("claude CLI timed out after 300s")
-
-        with pytest.raises(HTTPException) as raised:
-            self.call(monkeypatch, {"message": "hi",
-                                    "sessionId": "b8aff7a7-a46c-4de4-"
-                                                 "86ec-61085a56ffa1"},
-                      runner, tmp_path)
-        assert raised.value.status_code == 502
-        assert len(calls) == 1  # no second 300s wait
 
     def test_concurrent_exchanges_do_not_lose_turns(self, monkeypatch,
                                                     tmp_path):
@@ -335,19 +343,69 @@ class TestAPI:
                                                          tmp_path):
         calls = []
 
-        async def runner(msg, session_id):
-            calls.append((msg, session_id))
-            return {"reply": "x", "sessionId": session_id}
+        async def runner(message, question):
+            calls.append((message, question))
+            return {"reply": "x", "sessionId": None}
 
-        monkeypatch.setattr(self.ws, "run_claude", runner)
+        monkeypatch.setattr(self.ws, "run_chat", runner)
         with pytest.raises(HTTPException) as raised:
             asyncio.run(self.ws.chat(
-                self.ws.ChatBody(message="hi", sessionId="--help")))
+                self.ws.ChatBody(message="hi", sessionId="--help"),
+                self.request()))
         assert raised.value.status_code == 400
         assert calls == []
 
 
-class TestRunClaude:
+class TestPipeline:
+    """Coder drafts, reviewer corrects; failures degrade gracefully."""
+
+    def setup_method(self):
+        self.ws = load_module()
+
+    def install(self, monkeypatch, coder_reply, reviewer_reply,
+                reviewer_error=None):
+        calls = []
+        ws = self.ws
+
+        async def fake_run(message, model, auto=False):
+            calls.append({"message": message, "model": model, "auto": auto})
+            if model == ws.REVIEWER_MODEL:
+                if reviewer_error is not None:
+                    raise ws.CLIError(reviewer_error)
+                return {"reply": reviewer_reply, "sessionId": None}
+            return {"reply": coder_reply, "sessionId": None}
+
+        monkeypatch.setattr(ws, "run_opencode", fake_run)
+        return calls
+
+    def test_reviewer_output_is_the_final_reply(self, monkeypatch):
+        calls = self.install(monkeypatch, "draft answer", "reviewed answer")
+        out = asyncio.run(self.ws.run_chat("seeded question", "question"))
+        assert out == {"reply": "reviewed answer", "sessionId": None}
+        assert [c["model"] for c in calls] == [self.ws.CODER_MODEL,
+                                               self.ws.REVIEWER_MODEL]
+        assert [c["auto"] for c in calls] == [True, False]
+        assert "draft answer" in calls[1]["message"]  # reviewer sees it
+        assert "question" in calls[1]["message"]
+
+    def test_reviewer_failure_keeps_the_coder_draft(self, monkeypatch):
+        self.install(monkeypatch, "draft answer", None,
+                     reviewer_error="reviewer exploded")
+        out = asyncio.run(self.ws.run_chat("seeded question", "question"))
+        assert out == {"reply": "draft answer", "sessionId": None}
+
+    def test_coder_failure_fails_the_exchange(self, monkeypatch):
+        ws = self.ws
+
+        async def broken(message, model, auto=False):
+            raise ws.CLIError("coder exploded")
+
+        monkeypatch.setattr(ws, "run_opencode", broken)
+        with pytest.raises(ws.CLIError, match="coder exploded"):
+            asyncio.run(ws.run_chat("seeded question", "question"))
+
+
+class TestRunOpenCode:
     class FakeProc:
         def __init__(self, stdout=b"", stderr=b"", code=0, delay=0.0):
             self.stdout, self.stderr, self.code = stdout, stderr, code
@@ -384,19 +442,60 @@ class TestRunClaude:
 
         monkeypatch.setattr(ws.asyncio, "create_subprocess_exec", missing)
         with pytest.raises(ws.CLIError, match="not found"):
-            asyncio.run(ws.run_claude("hi", None))
+            asyncio.run(ws.run_opencode("hi", ws.CODER_MODEL, auto=True))
 
     def test_nonzero_exit_surfaces_stderr(self, monkeypatch):
         proc = self.FakeProc(stderr=b"bad cli", code=2)
         ws = self.install(monkeypatch, proc)
         with pytest.raises(ws.CLIError, match="bad cli"):
-            asyncio.run(ws.run_claude("hi", None))
+            asyncio.run(ws.run_opencode("hi", ws.CODER_MODEL, auto=True))
 
-    def test_unparseable_output_is_a_cli_error(self, monkeypatch):
-        proc = self.FakeProc(stdout=b"not json", code=0)
+    def test_empty_output_is_a_cli_error(self, monkeypatch):
+        proc = self.FakeProc(stdout=b"   \n", code=0)
         ws = self.install(monkeypatch, proc)
-        with pytest.raises(ws.CLIError, match="unparseable"):
-            asyncio.run(ws.run_claude("hi", None))
+        with pytest.raises(ws.CLIError, match="empty"):
+            asyncio.run(ws.run_opencode("hi", ws.CODER_MODEL, auto=True))
+
+    def test_concurrent_invocations_do_not_overlap(self, monkeypatch):
+        """opencode's own state database fails under parallel processes
+        ("database is locked"); the bridge must serialize CLI calls."""
+        ws = load_module()
+        in_flight = 0
+        peak = 0
+
+        class SlowProc:
+            pid = 4242
+            returncode = 0
+            killed = False
+
+            async def communicate(self):
+                nonlocal in_flight, peak
+                in_flight += 1
+                peak = max(peak, in_flight)
+                await asyncio.sleep(0.05)
+                in_flight -= 1
+                return b"reply", b""
+
+            async def wait(self):
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        async def fake_exec(*args, **kwargs):
+            return SlowProc()
+
+        monkeypatch.setattr(ws.asyncio, "create_subprocess_exec", fake_exec)
+
+        async def two_at_once():
+            return await asyncio.gather(
+                ws.run_opencode("a", ws.CODER_MODEL, auto=True),
+                ws.run_opencode("b", ws.REVIEWER_MODEL, auto=False),
+            )
+
+        out = asyncio.run(two_at_once())
+        assert [r["reply"] for r in out] == ["reply", "reply"]
+        assert peak == 1
 
     def test_timeout_kills_the_process_group(self, monkeypatch):
         proc = self.FakeProc(delay=1.0)
@@ -407,7 +506,7 @@ class TestRunClaude:
         monkeypatch.setattr(ws.os, "killpg",
                             lambda pgid, sig: killed.append(pgid))
         with pytest.raises(ws.CLIError, match="timed out"):
-            asyncio.run(ws.run_claude("hi", None))
+            asyncio.run(ws.run_opencode("hi", ws.CODER_MODEL, auto=True))
         assert killed == [proc.pid]
 
 
@@ -511,6 +610,7 @@ class TestDigest:
         monkeypatch.setattr(ws, "DIGEST_PATH", snapshot)
         digest = ws.load_digest()
         assert "s1" in digest and "3 data series" in digest
+
 
 def test_corrupt_snapshot_degrades_to_a_fallback(monkeypatch, tmp_path):
     ws = load_module()

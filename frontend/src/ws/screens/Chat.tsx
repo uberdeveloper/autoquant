@@ -2,17 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Send } from "lucide-react";
-import { sendChat, listChats, loadChat, type ChatSummary } from "../../lib/chatClient";
+import { sendChat, listChats, loadChat, BRIDGE_START,
+         type ChatSummary } from "../../lib/chatClient";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
 interface Msg { role: "user" | "assistant"; text: string }
+
+// replies are untrusted: only http(s) and bridge-relative image sources
+// render; anything else degrades to its alt text
+function SafeImg({ src, alt }: { src?: string; alt?: string }) {
+  if (!src || !/^(https?:\/\/|\/(?!\/))/.test(src)) return <span>{alt}</span>;
+  return <img src={src} alt={alt ?? ""} loading="lazy" />;
+}
 
 export default function Chat() {
   useDocumentTitle("Chat");
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [history, setHistory] = useState<ChatSummary[]>([]);
+  // null = the bridge didn't answer, so history availability is unknown
+  const [history, setHistory] = useState<ChatSummary[] | null>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
@@ -31,11 +40,14 @@ export default function Chat() {
   async function restoreLatest() {
     const gen = ++genRef.current;
     const chats = await listChats();
-    if (genRef.current !== gen) return;
+    // history is global, not per-conversation: a result that races a
+    // newer conversation switch still fills the list correctly, so it
+    // lands above the generation guard (which protects messages/sessionId)
     setHistory(chats);
-    if (chats.length === 0) return;
-    const saved = await loadChat(chats[0].sessionId);
     if (genRef.current !== gen) return;
+    if (!chats || chats.length === 0) return;
+    const saved = await loadChat(chats[0].sessionId);
+    if (genRef.current !== gen || saved === null) return;
     setMessages(saved);
     setSessionId(chats[0].sessionId);
   }
@@ -44,6 +56,15 @@ export default function Chat() {
     const gen = ++genRef.current;
     const saved = await loadChat(id);
     if (genRef.current !== gen) return;
+    // an unloadable transcript must not replace the view with a blank chat;
+    // dropping back to the empty state makes the failed bridge visible —
+    // and the old session id must not survive: the next message would
+    // invisibly resume the conversation the user just left
+    if (saved === null) {
+      setMessages([]);
+      setSessionId(null);
+      return;
+    }
     setMessages(saved);
     setSessionId(id);
     setShowHistory(false);
@@ -84,8 +105,9 @@ export default function Chat() {
     <div className="flex h-[calc(100vh-8rem)] flex-col">
       <h1 className="text-4xl font-light">Chat</h1>
       <p className="mt-2 font-mono text-xs text-dim">
-        YOUR LOCAL CLAUDE SUBSCRIPTION VIA THE CLI BRIDGE — answers are
-        grounded in the research snapshot at session start
+        LOCAL CODER + REVIEWER PIPELINE VIA THE OPENCODE CLI BRIDGE —
+        answers are grounded in the research snapshot; ask for a chart
+        (equity curve, drawdown, underwater plot, heatmap) and it renders
       </p>
 
       <div className="mt-4 flex items-center justify-between font-mono text-[11px] tracking-widest">
@@ -95,7 +117,7 @@ export default function Chat() {
           aria-expanded={showHistory}
           className="text-dim transition-colors hover:text-ink"
         >
-          HISTORY ({history.length})
+          HISTORY ({history === null ? "—" : history.length})
         </button>
         <button
           type="button"
@@ -108,7 +130,12 @@ export default function Chat() {
 
       {showHistory && (
         <ul className="mt-2 max-h-48 overflow-y-auto border border-line bg-surface/30">
-          {history.length === 0 ? (
+          {history === null ? (
+            <li className="px-4 py-2 font-mono text-[11px] text-dim">
+              Can't load chats — is the bridge running?{" "}
+              <code className="text-ink">{BRIDGE_START}</code>
+            </li>
+          ) : history.length === 0 ? (
             <li className="px-4 py-2 font-mono text-[11px] text-dim">
               No saved conversations yet.
             </li>
@@ -136,9 +163,11 @@ export default function Chat() {
         {messages.length === 0 ? (
           <div className="m-auto max-w-md text-center text-sm text-dim">
             Ask about your research: counts, runs, failures, specs, catalog…
+            or ask for a chart: equity curve, drawdown, underwater plot,
+            heatmap.
             <div className="mt-3 font-mono text-[11px]">
               requires the local bridge:{" "}
-              <code className="text-ink">uv run python local_bridge.py</code>
+              <code className="text-ink">{BRIDGE_START}</code>
             </div>
           </div>
         ) : (
@@ -146,7 +175,14 @@ export default function Chat() {
             m.role === "assistant" ? (
               <div key={i}
                    className="md my-2 max-w-[85%] self-start border border-line bg-bg px-4 py-3 text-sm leading-relaxed text-ink/95">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    img: ({ src, alt }) => <SafeImg src={src} alt={alt} />,
+                  }}
+                >
+                  {m.text}
+                </ReactMarkdown>
               </div>
             ) : (
               <div key={i}
