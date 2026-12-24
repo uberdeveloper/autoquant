@@ -48,7 +48,7 @@ export default function Shell() {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-line px-3 py-6 md:flex">
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col overflow-y-auto border-r border-line px-3 py-6 md:flex">
         <NavLink to="/" className="mb-8 px-4 font-mono text-sm tracking-[0.3em]">
           AUTOQUANT
         </NavLink>
@@ -64,9 +64,9 @@ export default function Shell() {
         <nav aria-label="Workspace controls" className="flex flex-wrap items-center gap-1 px-3 pt-3 md:hidden">
           {controls}
         </nav>
-        <div className="flex gap-2 overflow-x-auto border-b border-line p-3 md:hidden">
+        <nav aria-label="Workspace tabs" className="flex gap-2 overflow-x-auto border-b border-line p-3 md:hidden">
           {TABS.map((t) => tab(t, true))}
-        </div>
+        </nav>
         <main className="mx-auto max-w-6xl px-6 py-10">
           <Outlet />
         </main>

@@ -3,8 +3,11 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, Menu, Moon, Palette, Sun, X } from "lucide-react";
 import { useTheme, THEMES, THEME_ORDER, type Theme } from "../lib/theme";
 
-const next = (t: Theme) =>
-  THEME_ORDER[(THEME_ORDER.indexOf(t) + 1) % THEME_ORDER.length];
+const next = (t: Theme) => {
+  const mode = THEMES[t].mode;
+  const inMode = THEME_ORDER.filter((k) => THEMES[k].mode === mode);
+  return inMode[(inMode.indexOf(t) + 1) % inMode.length];
+};
 
 const LINKS: [string, string][] = [
   ["Product", "#product"],
@@ -23,6 +26,14 @@ export default function Nav() {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
 
   return (
     <header
@@ -82,7 +93,7 @@ export default function Nav() {
           <button onClick={cycleTheme} aria-label={`Cycle skin (current: ${theme})`} className="text-dim">
             <Palette className="h-4 w-4" />
           </button>
-          <button aria-label="Menu" onClick={() => setOpen(!open)}>
+          <button aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? <X /> : <Menu />}
           </button>
         </div>

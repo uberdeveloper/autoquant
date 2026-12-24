@@ -1,8 +1,25 @@
-/** Client for the local CLI bridge (local_bridge.py). The bridge shells out
- * to the claude CLI, keeps conversation memory via claude session ids, and
- * saves transcripts under the repo's data/chat/. */
+/** Client for the local CLI bridge (local_bridge.py). The bridge runs every
+ * message through a coder + reviewer pipeline via the opencode CLI, serves
+ * generated chart images from its /attachments route, and saves transcripts
+ * under the repo's data/chat/. */
 
-const BRIDGE = import.meta.env.VITE_CHAT_BRIDGE_URL ?? "http://127.0.0.1:8787";
+const BRIDGE = (import.meta.env.VITE_CHAT_BRIDGE_URL ?? "http://127.0.0.1:8787").replace(/\/+$/, "");
+
+/** Origin of the configured local chat bridge (used to restrict rendered
+ * attachment images to the bridge's /attachments/ route). Only http(s)
+ * origins are accepted so opaque ("null") origins can never match. */
+export const BRIDGE_ORIGIN = (() => {
+  try {
+    const url = new URL(BRIDGE);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+})();
+
+/** How to start the bridge locally; shown wherever the UI needs the user
+ * to have it running. Kept in one place so the command can't drift. */
+export const BRIDGE_START = "uv run python local_bridge.py";
 
 export type ChatOutcome =
   | { ok: true; reply: string; sessionId: string | null }
@@ -36,7 +53,9 @@ export async function sendChat(
       ok: false,
       offline: true,
       error:
-        "The local bridge isn't reachable. Start it with: uv run python local_bridge.py",
+        `The local bridge isn't reachable. Start it with: ${BRIDGE_START}. ` +
+        "If it is running, your browser may be blocking access to the local network — " +
+        "allow the connection when prompted (Chrome asks on first use).",
     };
   }
   const body = (await res.json().catch(() => ({}))) as {
@@ -57,10 +76,12 @@ export async function sendChat(
   return { ok: true, reply: body.reply, sessionId: body.sessionId ?? null };
 }
 
-/** Saved conversations from the workspace, newest first. Empty when the
- * bridge is unreachable or the payload is malformed. */
-export async function listChats(): Promise<ChatSummary[]> {
-  const body = await getJson("/api/chats");
+/** Saved conversations from the workspace, newest first. null only when
+ * the bridge can't be reached (history availability unknown); [] when it
+ * answered with none or an unusable payload. */
+export async function listChats(): Promise<ChatSummary[] | null> {
+  const { reached, body } = await getJson("/api/chats");
+  if (!reached) return null;
   if (!Array.isArray(body)) return [];
   return body
     .filter((c): c is Record<string, unknown> =>
@@ -73,9 +94,13 @@ export async function listChats(): Promise<ChatSummary[]> {
     }));
 }
 
-/** One saved transcript's turns; empty when it is gone or malformed. */
-export async function loadChat(sessionId: string): Promise<ChatTurn[]> {
-  const body = await getJson(`/api/chats/${encodeURIComponent(sessionId)}`);
+/** One saved transcript's turns. null when the bridge can't be reached
+ * or the session was not found (404); [] when the bridge answered with
+ * an empty or unusable transcript. */
+export async function loadChat(sessionId: string): Promise<ChatTurn[] | null> {
+  const { reached, status, body } =
+    await getJson(`/api/chats/${encodeURIComponent(sessionId)}`);
+  if (!reached || status === 404) return null;
   const turns = (body as { messages?: unknown })?.messages;
   if (!Array.isArray(turns)) return [];
   return turns.filter(
@@ -101,12 +126,18 @@ function errorDetail(detail: unknown): string | null {
   return messages.length > 0 ? messages.join("; ") : null;
 }
 
-async function getJson(path: string): Promise<unknown> {
+/** Fetch JSON from the bridge. reached=false only on network failure
+ * (bridge not running, or the browser blocking local-network access);
+ * a non-2xx status or unparseable body still counts as reached, with
+ * body null — the bridge answered, the data just isn't there. */
+async function getJson(
+  path: string,
+): Promise<{ reached: boolean; status: number | null; body: unknown }> {
   try {
     const res = await fetch(`${BRIDGE}${path}`);
-    if (!res.ok) return null;
-    return await res.json();
+    if (!res.ok) return { reached: true, status: res.status, body: null };
+    return { reached: true, status: res.status, body: await res.json().catch(() => null) };
   } catch {
-    return null;
+    return { reached: false, status: null, body: null };
   }
 }

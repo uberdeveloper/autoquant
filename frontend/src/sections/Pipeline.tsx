@@ -1,5 +1,6 @@
 import { Reveal } from "../components/Reveal";
 import { snapshot, type Stage } from "../content/snapshot";
+import { httpUrl } from "../content/urls";
 
 export default function Pipeline({ stages }: { stages?: Stage[] }) {
   const rows = stages ?? snapshot.stages;
@@ -19,27 +20,40 @@ export default function Pipeline({ stages }: { stages?: Stage[] }) {
         </Reveal>
       ) : (
         <ol className="mt-20 border-t border-line">
-          {rows.map((s) => (
-            <Reveal key={s.index}>
-              <li className="group relative border-b border-line py-8 transition-colors hover:bg-surface/60">
-                <a
-                  href={s.doc}
-                  className="mx-auto grid max-w-6xl grid-cols-[auto_1fr] items-baseline gap-6 px-2 md:grid-cols-[80px_1fr_auto]"
-                >
-                  <span className="font-mono text-sm text-dim transition-colors group-hover:text-accent">
-                    {s.index}
-                  </span>
-                  <div>
-                    <h3 className="text-2xl font-light">{s.name}</h3>
-                    <p className="mt-1 max-w-xl text-sm text-dim">{s.description}</p>
-                  </div>
-                  <span className="hidden font-mono text-xs text-dim/70 md:block">
-                    {s.artifact}
-                  </span>
-                </a>
-              </li>
-            </Reveal>
-          ))}
+          {rows.map((s) => {
+            const href = httpUrl(s.doc);
+            const inner = (
+              <>
+                <span className="font-mono text-sm text-dim transition-colors group-hover:text-accent">
+                  {s.index}
+                </span>
+                <div>
+                  <h3 className="text-2xl font-light">{s.name}</h3>
+                  <p className="mt-1 max-w-xl text-sm text-dim">{s.description}</p>
+                </div>
+                <span className="hidden font-mono text-xs text-dim/70 md:block">
+                  {s.artifact}
+                </span>
+              </>
+            );
+            const rowClass =
+              "mx-auto grid max-w-6xl grid-cols-[auto_1fr] items-baseline gap-6 px-2 md:grid-cols-[80px_1fr_auto]";
+            return (
+              <Reveal
+                key={s.index}
+                as="li"
+                className="group relative border-b border-line py-8 transition-colors hover:bg-surface/60"
+              >
+                {href ? (
+                  <a href={href} target="_blank" rel="noopener noreferrer" className={rowClass}>
+                    {inner}
+                  </a>
+                ) : (
+                  <div className={rowClass}>{inner}</div>
+                )}
+              </Reveal>
+            );
+          })}
         </ol>
       )}
     </section>

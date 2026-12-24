@@ -12,7 +12,8 @@
       (function () {
         var ok = ["dark", "light", "terminal", "amber", "ivory", "noir", "brutal",
                   "zenburn", "matrix", "cb-dark", "cb-light"];
-        var t = localStorage.getItem("aq-theme");
+        var t = null;
+        try { t = localStorage.getItem("aq-theme"); } catch (e) {}
         if (ok.indexOf(t) === -1) {
           t = window.matchMedia &&
             window.matchMedia("(prefers-color-scheme: light)").matches

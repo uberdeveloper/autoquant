@@ -111,7 +111,11 @@ html[data-theme="brutal"] {
   --font-display: "JetBrains Mono", ui-monospace, monospace;
   color-scheme: light;
 }
-html[data-theme="brutal"] .border-line { border-width: 2px; }
+html[data-theme="brutal"] .border.border-line { border-width: 2px; }
+html[data-theme="brutal"] .border-t.border-line { border-top-width: 2px; }
+html[data-theme="brutal"] .border-b.border-line { border-bottom-width: 2px; }
+html[data-theme="brutal"] .border-r.border-line { border-right-width: 2px; }
+html[data-theme="brutal"] .border-y.border-line { border-top-width: 2px; border-bottom-width: 2px; }
 /* acid yellow as text on white is unreadable; #6B6000 is 6.4:1 — covers
    text-accent and its opacity variants (text-accent/80 etc.) */
 html[data-theme="brutal"] [class*="text-accent"] { color: #6b6000; }
@@ -233,6 +237,7 @@ body {
 .md th, .md td { border: 1px solid var(--color-line); padding: 0.35em 0.6em; text-align: left; }
 .md th { font-family: var(--font-mono); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-dim); }
 .md a { color: var(--color-accent); }
+.md img { max-width: 100%; border: 1px solid var(--color-line); background: var(--color-surface); }
 .md blockquote { border-left: 2px solid var(--color-line); margin: 0.5em 0; padding-left: 0.8em; color: var(--color-dim); }
 
 /* hero illustration */

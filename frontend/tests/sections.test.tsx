@@ -92,6 +92,15 @@ describe("Archive", () => {
     expect(screen.getByText(/No experiments on the leaderboard yet/i))
       .toBeInTheDocument();
   });
+
+  it("renders direct <li> children inside <ol>", () => {
+    const { container } = render(<MemoryRouter><Archive rows={ROWS} /></MemoryRouter>);
+    const ol = container.querySelector("ol");
+    expect(ol).not.toBeNull();
+    const children = [...ol!.children];
+    expect(children.length).toBe(2);
+    expect(children.every((el) => el.tagName === "LI")).toBe(true);
+  });
 });
 
 describe("Evidence", () => {
@@ -100,6 +109,14 @@ describe("Evidence", () => {
     expect(screen.getByText("-0.04")).toBeInTheDocument();
     expect(screen.getByText(/LATEST RUN — s1/)).toBeInTheDocument();
   });
+  it("discloses truncation when headline has more than 8 metrics", () => {
+    const metrics = Array.from({ length: 10 }, (_, i) => ({
+      label: `M${i}`, strategy: String(i), benchmark: "0",
+    }));
+    render(<Evidence headline={{ slug: "s1", metrics }} />);
+    expect(screen.getByText(/showing 8 of 10 metrics/i)).toBeInTheDocument();
+  });
+
   it("renders the empty state without a headline", () => {
     render(<Evidence headline={null} />);
     expect(screen.getByText(/No completed backtest runs yet/i))

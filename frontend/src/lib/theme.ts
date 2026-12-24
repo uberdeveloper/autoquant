@@ -44,7 +44,11 @@ export function useTheme() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem(KEY, theme);
+    try {
+      localStorage.setItem(KEY, theme);
+    } catch {
+      // storage may be blocked (e.g. SecurityError in private/sandboxed contexts)
+    }
   }, [theme]);
 
   const setMode = useCallback((mode: Mode) => {

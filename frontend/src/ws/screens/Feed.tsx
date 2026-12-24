@@ -5,7 +5,7 @@ import { useQueryState } from "../../lib/useQueryState";
 import { httpUrl } from "../../content/urls";
 import CliSnippet from "../../components/CliSnippet";
 
-const STAGES = ["all", "discovered", "fetched", "triaged", "processed"];
+const STAGES = ["all", "discovered", "fetched", "triaged", "rejected", "processed"];
 
 export default function Feed() {
   useDocumentTitle("Research Feed");
@@ -24,10 +24,10 @@ export default function Feed() {
     const needle = q.trim().toLowerCase();
     return workspace.articles.filter(
       (a) =>
-        (stage === "all" || (a.stage ?? "").includes(stage)) &&
+        (stage === "all" || a.stage === stage) &&
         (source === "all" || a.source === source) &&
         (!needle ||
-          `${a.title} ${a.source} ${a.slug}`.toLowerCase().includes(needle)),
+          `${a.title ?? ""} ${a.source ?? ""} ${a.slug ?? ""}`.toLowerCase().includes(needle)),
     );
   }, [q, stage, source]);
 

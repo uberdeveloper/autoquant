@@ -7,7 +7,14 @@ export default function CliSnippet({ command, description }: { command: string; 
   const [error, setError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(resetTimer.current), []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(resetTimer.current);
+    };
+  }, []);
   async function copy(): Promise<void> {
     setError(null);
     setUnavailable(false);
@@ -18,10 +25,12 @@ export default function CliSnippet({ command, description }: { command: string; 
     }
     try {
       await navigator.clipboard.writeText(command);
+      if (!mounted.current) return;
       setDone(true);
       clearTimeout(resetTimer.current);
       resetTimer.current = setTimeout(() => setDone(false), 1500);
     } catch {
+      if (!mounted.current) return;
       setError("Could not copy. Allow clipboard access or copy the command manually.");
     }
   }

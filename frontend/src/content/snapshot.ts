@@ -23,17 +23,121 @@ export const emptySnapshot = (): Snapshot => ({
   catalog: { series: 0, providers: [] },
 });
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function str(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function nullableStr(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function finiteNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function nullableFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+const CHAIN_KINDS = new Set<ChainStage["kind"]>(["article", "spec", "code", "report"]);
+
+function validStages(value: unknown): Stage[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((s) => ({
+    index: str(s.index),
+    name: str(s.name),
+    description: str(s.description),
+    artifact: str(s.artifact),
+    doc: str(s.doc),
+    count: nullableFiniteNumber(s.count),
+  }));
+}
+
+function validChainStages(value: unknown): ChainStage[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(isObject)
+    .filter((st): st is Record<string, unknown> & { kind: ChainStage["kind"] } =>
+      typeof st.kind === "string" && CHAIN_KINDS.has(st.kind as ChainStage["kind"]))
+    .map((st) => ({
+      kind: st.kind,
+      title: str(st.title),
+      body: str(st.body),
+      repoPath: str(st.repoPath),
+    }));
+}
+
+function validChains(value: unknown): Chain[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((c) => ({
+    slug: str(c.slug),
+    title: str(c.title),
+    stages: validChainStages(c.stages),
+  }));
+}
+
+function validArchive(value: unknown): ArchiveRow[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((r) => ({
+    slug: str(r.slug),
+    source: str(r.source),
+    lane: r.lane === "external" ? "external" : "article",
+    status: nullableStr(r.status),
+    netSharpe: nullableFiniteNumber(r.netSharpe),
+    beatsNull: typeof r.beatsNull === "boolean" ? r.beatsNull : null,
+    date: str(r.date),
+    runAt: typeof r.runAt === "string" ? r.runAt : undefined,
+  }));
+}
+
+function validHeadline(value: unknown): Headline | null {
+  if (!isObject(value) || typeof value.slug !== "string" || !Array.isArray(value.metrics)) {
+    return null;
+  }
+  const metrics = value.metrics
+    .filter(isObject)
+    .filter(
+      (m) =>
+        typeof m.label === "string" &&
+        typeof m.strategy === "string" &&
+        typeof m.benchmark === "string",
+    )
+    .map((m) => ({
+      label: m.label as string,
+      strategy: m.strategy as string,
+      benchmark: m.benchmark as string,
+    }));
+  return { slug: value.slug, metrics };
+}
+
 export function loadSnapshot(raw: unknown): Snapshot {
-  if (!raw || typeof raw !== "object") return emptySnapshot();
-  const s = raw as Partial<Snapshot>;
+  if (!isObject(raw)) return emptySnapshot();
+  const base = emptySnapshot();
+  const rawCounts = isObject(raw.counts) ? raw.counts : {};
+  const rawCatalog = isObject(raw.catalog) ? raw.catalog : {};
   return {
-    generatedAt: s.generatedAt ?? "",
-    counts: { ...emptySnapshot().counts, ...s.counts },
-    stages: Array.isArray(s.stages) ? s.stages : [],
-    chains: Array.isArray(s.chains) ? s.chains : [],
-    archive: Array.isArray(s.archive) ? s.archive : [],
-    headline: s.headline ?? null,
-    catalog: s.catalog ?? { series: 0, providers: [] },
+    generatedAt: str(raw.generatedAt),
+    counts: {
+      articles: finiteNumber(rawCounts.articles, base.counts.articles),
+      triaged: finiteNumber(rawCounts.triaged, base.counts.triaged),
+      specs: finiteNumber(rawCounts.specs, base.counts.specs),
+      backtests: finiteNumber(rawCounts.backtests, base.counts.backtests),
+      external: finiteNumber(rawCounts.external, base.counts.external),
+    },
+    stages: validStages(raw.stages),
+    chains: validChains(raw.chains),
+    archive: validArchive(raw.archive),
+    headline: validHeadline(raw.headline),
+    catalog: {
+      series: finiteNumber(rawCatalog.series, 0),
+      providers: Array.isArray(rawCatalog.providers)
+        ? rawCatalog.providers.filter((p): p is string => typeof p === "string")
+        : [],
+    },
   };
 }
 

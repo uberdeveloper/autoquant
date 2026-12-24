@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Reveal } from "../components/Reveal";
 import { snapshot, type Chain } from "../content/snapshot";
 
@@ -12,6 +12,7 @@ const LABEL: Record<string, string> = {
 export default function InMotion({ chain }: { chain?: Chain | null }) {
   const c = chain === undefined ? (snapshot.chains[0] ?? null) : chain;
   const [step, setStep] = useState(0);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!c || c.stages.length === 0) {
     return (
       <section id="motion" className="border-y border-line px-6 py-32">
@@ -47,9 +48,22 @@ export default function InMotion({ chain }: { chain?: Chain | null }) {
           {c.stages.map((s, i) => (
             <button
               key={s.kind}
+              ref={(el) => { tabRefs.current[i] = el; }}
+              id={`motion-tab-${s.kind}`}
               role="tab"
+              tabIndex={i === step ? 0 : -1}
               aria-selected={i === step}
+              aria-controls={`motion-panel-${s.kind}`}
               onClick={() => setStep(i)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  const delta = e.key === "ArrowRight" ? 1 : -1;
+                  const next = (i + delta + c.stages.length) % c.stages.length;
+                  setStep(next);
+                  tabRefs.current[next]?.focus();
+                }
+              }}
               className={`border px-4 py-2 font-mono text-[11px] tracking-widest transition-colors ${
                 i === step ? "border-accent text-accent" : "border-line text-dim hover:text-ink"
               }`}
@@ -58,7 +72,12 @@ export default function InMotion({ chain }: { chain?: Chain | null }) {
             </button>
           ))}
         </div>
-        <div className="mt-6 border border-line bg-bg">
+        <div
+          id={`motion-panel-${stage.kind}`}
+          role="tabpanel"
+          aria-labelledby={`motion-tab-${stage.kind}`}
+          className="mt-6 border border-line bg-bg"
+        >
           <div className="flex items-center justify-between border-b border-line px-4 py-2">
             <span className="font-mono text-xs text-dim">{stage.title}</span>
             <a
