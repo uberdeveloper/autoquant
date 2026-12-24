@@ -14,10 +14,21 @@ import { exportToCsv, exportToJson } from "../../lib/export";
 
 const helper = createColumnHelper<RunRow>();
 
+const VALID_SORT_IDS = new Set(["status", "slug", "lane", "netSharpe", "beatsNull", "date"]);
+const SORT_LABELS: Record<string, string> = {
+  status: "Status",
+  slug: "Strategy",
+  lane: "Lane",
+  netSharpe: "Net Sharpe",
+  beatsNull: "Beats null",
+  date: "Run date",
+};
+
 export default function Leaderboard() {
   useDocumentTitle("Leaderboard");
   const [sortParam, setSortParam] = useQueryState("sort", "netSharpe:desc");
-  const [id, dir] = sortParam.split(":");
+  const [rawId, dir] = sortParam.split(":");
+  const id = VALID_SORT_IDS.has(rawId) ? rawId : "netSharpe";
   // memoized: a fresh array every render would loop TanStack's state updates
   const sorting = useMemo<SortingState>(
     () => [{ id, desc: dir !== "asc" }],
@@ -73,11 +84,13 @@ export default function Leaderboard() {
         sortingFn: "basic",
         sortUndefined: "last",
       }),
-      helper.accessor("date", {
+      helper.accessor((row) => Date.parse(row.runAt || row.date) || 0, {
+        id: "date",
         header: "Run date",
         cell: (c) => (
-          <span className="font-mono text-[11px] text-dim">{c.getValue()}</span>
+          <span className="font-mono text-[11px] text-dim">{c.row.original.date}</span>
         ),
+        sortingFn: "basic",
       }),
     ],
     [],
@@ -104,17 +117,19 @@ export default function Leaderboard() {
       </p>
         <div className="ml-auto flex gap-2">
           <button
+            disabled={exportRows.length === 0}
             onClick={() =>
               exportToCsv("autoquant-leaderboard",
                 ["Slug", "Status", "Lane", "Net Sharpe", "Beats Null", "Run Date"],
                 exportRows.map(r => [r.slug, r.status, r.lane, r.netSharpe, r.beatsNull, r.date]))}
-            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink"
+            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink disabled:opacity-40"
           >
             Export CSV
           </button>
           <button
+            disabled={exportRows.length === 0}
             onClick={() => exportToJson("autoquant-leaderboard", exportRows)}
-            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink"
+            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink disabled:opacity-40"
           >
             Export JSON
           </button>
@@ -131,20 +146,24 @@ export default function Leaderboard() {
             <thead>
               {table.getHeaderGroups().map((hg) => (
                 <tr key={hg.id} className="border-b border-line">
-                  {hg.headers.map((h) => (
-                    <th key={h.id} className="px-4 py-3">
-                      <button
-                        onClick={h.column.getToggleSortingHandler()}
-                        className="flex items-center gap-1 text-[11px] uppercase tracking-widest text-dim hover:text-ink"
-                        aria-label={`Sort by ${h.column.id}`}
-                      >
-                        {flexRender(h.column.columnDef.header, h.getContext())}
-                        {{ asc: <ArrowUp className="h-3 w-3" />, desc: <ArrowDown className="h-3 w-3" /> }[
-                          h.column.getIsSorted() as string
-                        ] ?? null}
-                      </button>
-                    </th>
-                  ))}
+                  {hg.headers.map((h) => {
+                    const sorted = h.column.getIsSorted();
+                    const ariaSort = sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none";
+                    return (
+                      <th key={h.id} aria-sort={ariaSort} className="px-4 py-3">
+                        <button
+                          onClick={h.column.getToggleSortingHandler()}
+                          className="flex items-center gap-1 text-[11px] uppercase tracking-widest text-dim hover:text-ink"
+                          aria-label={`Sort by ${SORT_LABELS[h.column.id] ?? h.column.id}`}
+                        >
+                          {flexRender(h.column.columnDef.header, h.getContext())}
+                          {{ asc: <ArrowUp className="h-3 w-3" />, desc: <ArrowDown className="h-3 w-3" /> }[
+                            sorted as string
+                          ] ?? null}
+                        </button>
+                      </th>
+                    );
+                  })}
                 </tr>
               ))}
             </thead>

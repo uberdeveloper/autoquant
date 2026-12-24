@@ -18,11 +18,11 @@ export function overflowState(
  * narrow screens users otherwise can't tell columns continue off-screen. */
 export default function TableScrollWrapper({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState({ left: false, right: false });
+  const [hasRight, setHasRight] = useState(false);
 
   const update = () => {
     const el = ref.current;
-    if (el) setState(overflowState(el.scrollWidth, el.clientWidth, el.scrollLeft));
+    if (el) setHasRight(overflowState(el.scrollWidth, el.clientWidth, el.scrollLeft).right);
   };
   useEffect(() => {
     update();
@@ -42,18 +42,23 @@ export default function TableScrollWrapper({ children }: { children: ReactNode }
 
   return (
     <div className="relative">
-      <div ref={ref} className="overflow-x-auto" onScroll={update}>
+      <div
+        ref={ref}
+        tabIndex={0}
+        className="overflow-x-auto focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        onScroll={update}
+      >
         {children}
       </div>
-      {state.right && (
+      {hasRight && (
         <>
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-y-0 right-0 w-10 sm:hidden bg-gradient-to-l from-bg/90 to-transparent"
+            className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-bg/90 to-transparent"
           />
           <span
             aria-hidden
-            className="pointer-events-none absolute right-2 top-1/2 sm:hidden -translate-y-1/2 font-mono text-[10px] text-dim"
+            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 font-mono text-[10px] text-dim"
           >
             scroll →
           </span>

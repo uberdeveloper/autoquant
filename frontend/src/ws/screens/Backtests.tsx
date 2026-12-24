@@ -17,7 +17,11 @@ export function BacktestDetail({ slug }: { slug: string }) {
       <div className="flex items-center gap-3">
         <StatusDot verdict={run?.status ?? null} />
         <h1 className="min-w-0 font-mono text-2xl">{slug}</h1>
-        <span className="font-mono text-xs text-dim">{run?.lane} lane · {run?.date}</span>
+        {run && (
+          <span className="font-mono text-xs text-dim">
+            {run.lane} lane{run.date ? ` · ${run.date}` : ""}
+          </span>
+        )}
       </div>
 
       {run?.flags?.length ? (
@@ -97,8 +101,8 @@ export default function Backtests() {
         <ol className="mt-8 border-t border-line">
           {runs.map((r, index) => (
             <li key={`${r.lane}-${r.slug}-${r.runAt ?? r.date}-${index}`} className="border-b border-line">
-              {r.lane === "article" ? (
-                <Link to={`/workspace/backtests/${r.slug}`}
+              {r.lane === "article" && r.slug ? (
+                <Link to={`/workspace/backtests/${encodeURIComponent(r.slug)}`}
                       aria-label={`${r.slug} — view latest report`}
                       className="flex items-center gap-4 py-4 transition-colors hover:bg-surface/60">
                   <StatusDot verdict={r.status} />
@@ -112,16 +116,18 @@ export default function Backtests() {
                 <div className="flex items-center gap-4 py-4">
                   <StatusDot verdict={r.status} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono text-sm">{r.slug}</span>
+                    <span className="block truncate font-mono text-sm">{r.slug ?? "—"}</span>
                     {r.error && (
                       <span className="block truncate font-mono text-[11px] text-dim">
                         {r.error}
                       </span>
                     )}
                   </span>
-                  <span className="hidden font-mono text-[11px] text-dim sm:block">
-                    external repo run
-                  </span>
+                  {r.lane === "external" && (
+                    <span className="hidden font-mono text-[11px] text-dim sm:block">
+                      external repo run
+                    </span>
+                  )}
                   <span className="font-mono text-[11px] text-dim">{r.date}</span>
                 </div>
               )}

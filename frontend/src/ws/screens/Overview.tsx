@@ -48,6 +48,12 @@ export default function Overview() {
           ))}
         </ol>
       )}
+      {workspace.runs.length > latest.length && (
+        <p className="mt-2 font-mono text-[11px] text-dim">
+          Showing {latest.length} of {workspace.runs.length} runs (+{workspace.runs.length - latest.length} more in{" "}
+          <Link to="/workspace/backtests" className="text-accent">Backtests</Link>).
+        </p>
+      )}
 
       {workspace.failed.length > 0 && (
         <>
@@ -60,6 +66,11 @@ export default function Overview() {
               </li>
             ))}
           </ol>
+          {workspace.failed.length > 5 && (
+            <p className="mt-2 font-mono text-[11px] text-dim">
+              Showing 5 of {workspace.failed.length} failures (+{workspace.failed.length - 5} more).
+            </p>
+          )}
         </>
       )}
 

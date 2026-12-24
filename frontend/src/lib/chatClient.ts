@@ -3,7 +3,19 @@
  * generated chart images from its /attachments route, and saves transcripts
  * under the repo's data/chat/. */
 
-const BRIDGE = import.meta.env.VITE_CHAT_BRIDGE_URL ?? "http://127.0.0.1:8787";
+const BRIDGE = (import.meta.env.VITE_CHAT_BRIDGE_URL ?? "http://127.0.0.1:8787").replace(/\/+$/, "");
+
+/** Origin of the configured local chat bridge (used to restrict rendered
+ * attachment images to the bridge's /attachments/ route). Only http(s)
+ * origins are accepted so opaque ("null") origins can never match. */
+export const BRIDGE_ORIGIN = (() => {
+  try {
+    const url = new URL(BRIDGE);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+})();
 
 /** How to start the bridge locally; shown wherever the UI needs the user
  * to have it running. Kept in one place so the command can't drift. */
@@ -82,13 +94,13 @@ export async function listChats(): Promise<ChatSummary[] | null> {
     }));
 }
 
-/** One saved transcript's turns. null only when the bridge can't be
- * reached; [] when the chat is gone or its transcript is unusable — the
- * bridge answered, there just isn't a conversation behind that id. */
+/** One saved transcript's turns. null when the bridge can't be reached
+ * or the session was not found (404); [] when the bridge answered with
+ * an empty or unusable transcript. */
 export async function loadChat(sessionId: string): Promise<ChatTurn[] | null> {
-  const { reached, body } =
+  const { reached, status, body } =
     await getJson(`/api/chats/${encodeURIComponent(sessionId)}`);
-  if (!reached) return null;
+  if (!reached || status === 404) return null;
   const turns = (body as { messages?: unknown })?.messages;
   if (!Array.isArray(turns)) return [];
   return turns.filter(
@@ -120,12 +132,12 @@ function errorDetail(detail: unknown): string | null {
  * body null — the bridge answered, the data just isn't there. */
 async function getJson(
   path: string,
-): Promise<{ reached: boolean; body: unknown }> {
+): Promise<{ reached: boolean; status: number | null; body: unknown }> {
   try {
     const res = await fetch(`${BRIDGE}${path}`);
-    if (!res.ok) return { reached: true, body: null };
-    return { reached: true, body: await res.json().catch(() => null) };
+    if (!res.ok) return { reached: true, status: res.status, body: null };
+    return { reached: true, status: res.status, body: await res.json().catch(() => null) };
   } catch {
-    return { reached: false, body: null };
+    return { reached: false, status: null, body: null };
   }
 }

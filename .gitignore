@@ -25,6 +25,7 @@ node_modules/
 # Distribution / packaging
 build/
 dist/
+.vercel/
 *.egg-info/
 *.egg
 .eggs/

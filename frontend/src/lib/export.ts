@@ -9,9 +9,9 @@ export function exportToCsv(
   const safe = (s: string) =>
     /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   const cell = (v: string | number | boolean | null | undefined) => {
-    // CSV injection: a leading =/+/-/@ would evaluate as a spreadsheet
-    // formula — prefix with an apostrophe (quoted again if it needs it)
-    if (typeof v === "string" && /^[=+\-@]/.test(v)) return safe("'" + v);
+    // CSV injection: a leading =/+/-/@ (even after whitespace), tab, or CR
+    // would evaluate as a spreadsheet formula — prefix with an apostrophe
+    if (typeof v === "string" && /^[\t\r]|^\s*[=+\-@]/.test(v)) return safe("'" + v);
     const s = v === null || v === undefined ? "" : String(v);
     return safe(s);
   };

@@ -34,6 +34,7 @@ export default function CatalogScreen() {
             {rows.length} / {workspace.catalogCount} SERIES
           </span>
           <button
+            disabled={rows.length === 0}
             onClick={() =>
               exportToCsv("autoquant-catalog",
                 ["ID", "Title", "Provider", "Frequency", "Coverage Start",
@@ -41,13 +42,14 @@ export default function CatalogScreen() {
                 rows.map(c => [c.id, c.title, c.provider, c.frequency,
                                c.coverageStart, c.fallback, c.license,
                                c.tags.join(" ")]))}
-            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink"
+            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink disabled:opacity-40"
           >
             Export CSV
           </button>
           <button
+            disabled={rows.length === 0}
             onClick={() => exportToJson("autoquant-catalog", rows)}
-            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink"
+            className="border border-line px-3 py-2 font-mono text-[11px] tracking-widest text-dim transition-colors hover:text-ink disabled:opacity-40"
           >
             Export JSON
           </button>
@@ -94,8 +96,8 @@ export default function CatalogScreen() {
                     fallback: {c.fallback}
                   </span>
                 )}
-                {c.tags.map((t) => (
-                  <span key={t} className="border border-line px-2 py-0.5 font-mono text-[10px] text-dim">
+                {c.tags.map((t, ti) => (
+                  <span key={`${t}-${ti}`} className="border border-line px-2 py-0.5 font-mono text-[10px] text-dim">
                     #{t}
                   </span>
                 ))}

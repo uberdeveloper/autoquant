@@ -176,11 +176,11 @@ describe("Leaderboard", () => {
   it("keeps missing measurements last in both directions", async () => {
     render(<MemoryRouter><Leaderboard /></MemoryRouter>);
     expect(slugs()).toEqual(["s1", "negative", "nb1"]);
-    await userEvent.click(screen.getByRole("button", { name: "Sort by netSharpe" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sort by Net Sharpe" }));
     expect(slugs()).toEqual(["negative", "s1", "nb1"]);
-    await userEvent.click(screen.getByRole("button", { name: "Sort by beatsNull" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sort by Beats null" }));
     expect(slugs().at(-1)).toBe("nb1");
-    await userEvent.click(screen.getByRole("button", { name: "Sort by beatsNull" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sort by Beats null" }));
     expect(slugs().at(-1)).toBe("nb1");
   });
   it("renders both lanes and sorts", async () => {
@@ -188,7 +188,7 @@ describe("Leaderboard", () => {
     expect(screen.getByText("s1")).toBeInTheDocument();
     expect(screen.getByText("nb1")).toBeInTheDocument();
     const sortBtns = screen.getAllByRole("button", { name: /sort by/i });
-    await userEvent.click(sortBtns.find((b) => b.getAttribute("aria-label") === "Sort by slug")!);
+    await userEvent.click(sortBtns.find((b) => b.getAttribute("aria-label") === "Sort by Strategy")!);
     expect(screen.getAllByText(/^(s1|nb1)$/)[0].textContent).toBe("nb1");
   });
 

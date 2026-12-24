@@ -137,9 +137,9 @@ describe("loadChat", () => {
     expect(await loadChat("a")).toEqual([{ role: "user", text: "kept" }]);
   });
 
-  it("returns an empty transcript for a chat the bridge no longer has", async () => {
+  it("returns null for a chat the bridge no longer has (404)", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
-    expect(await loadChat("gone")).toEqual([]);
+    expect(await loadChat("gone")).toBeNull();
   });
 
   it("returns null when the bridge is offline", async () => {

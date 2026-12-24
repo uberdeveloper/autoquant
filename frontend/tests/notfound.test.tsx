@@ -25,6 +25,7 @@ describe("notfound", () => {
       await import("../src/main");
     });
     expect(await screen.findByText("This page doesn't exist.")).toBeInTheDocument();
+    expect(screen.getByText(/Catalog, Chat\./)).toBeInTheDocument();
     expect(screen.getAllByRole("main")).toHaveLength(1);
   });
 });

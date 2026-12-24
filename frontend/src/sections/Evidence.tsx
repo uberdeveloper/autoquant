@@ -29,6 +29,7 @@ export default function Evidence({ headline }: { headline?: Headline | null }) {
             </div>
             <p className="mt-8 font-mono text-[11px] text-dim">
               strategy column, net of costs — full tables in reports/{h.slug}.md
+              {h.metrics.length > 8 ? ` (showing 8 of ${h.metrics.length} metrics)` : ""}
             </p>
           </div>
         </Reveal>

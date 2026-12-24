@@ -53,10 +53,11 @@ describe("exportToCsv", () => {
     expect(blobs[0]).toBe('v\n"line1\rline2"');
   });
 
-  it.each(["=1+1", "+2", "@cmd", "-2"])(
+  it.each(["=1+1", "+2", "@cmd", "-2", "\tcmd", "  =1+1", "\rcmd"])(
     "neutralises formula-leading value %s (#48)", (v) => {
       exportToCsv("x", ["v"], [[v]]);
-      expect(blobs[0]).toBe(`v\n'${v}`);
+      const expected = /[",\r\n]/.test("'" + v) ? `"'${v}"` : `'${v}`;
+      expect(blobs[0]).toBe(`v\n${expected}`);
     });
 });
 

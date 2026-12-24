@@ -10,7 +10,14 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const resetTimer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(resetTimer.current), []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(resetTimer.current);
+    };
+  }, []);
   async function copy(): Promise<void> {
     setError(null);
     setDone(false);
@@ -20,9 +27,12 @@ function CopyButton({ text, label }: { text: string; label: string }) {
     }
     try {
       await navigator.clipboard.writeText(text);
+      if (!mounted.current) return;
       setDone(true);
+      clearTimeout(resetTimer.current);
       resetTimer.current = setTimeout(() => setDone(false), 1500);
     } catch {
+      if (!mounted.current) return;
       setError("Could not copy. Allow clipboard access or copy from the YAML preview.");
     }
   }
@@ -77,7 +87,7 @@ export function SpecDetail({ slug }: { slug: string }) {
 
       <div className="mt-6 flex flex-wrap items-center gap-4">
         {run && (
-          <Link to={`/workspace/backtests/${slug}`} className="font-mono text-xs text-accent">
+          <Link to={`/workspace/backtests/${encodeURIComponent(slug)}`} className="font-mono text-xs text-accent">
             view latest backtest report →
           </Link>
         )}
@@ -122,7 +132,7 @@ export default function Lab() {
         <ol className="mt-8 border-t border-line">
           {workspace.specs.map((s) => (
             <li key={s.slug} className="border-b border-line">
-              <Link to={`/workspace/lab/${s.slug}`}
+              <Link to={`/workspace/lab/${encodeURIComponent(s.slug)}`}
                     className="block py-5 transition-colors hover:bg-surface/60">
                 <div className="flex min-w-0 flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <span className="max-w-full min-w-0 truncate font-mono text-sm">{s.slug}</span>

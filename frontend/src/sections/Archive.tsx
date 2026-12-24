@@ -52,20 +52,22 @@ export default function Archive({ rows: rowsProp }: { rows?: ArchiveRow[] }) {
       ) : (
         <ol className="mt-16 border-t border-line">
           {rows.map((r) => (
-            <Reveal key={r.rowKey}>
-              <li className="grid grid-cols-[auto_1fr_auto] items-center gap-6 border-b border-line py-5 transition-colors hover:bg-surface/60">
-                <StatusDot verdict={r.status} />
-                <div className="min-w-0">
-                  <div className="truncate font-mono text-sm text-ink">{r.slug}</div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-dim">
-                    {r.source} · {r.date}
-                  </div>
+            <Reveal
+              key={r.rowKey}
+              as="li"
+              className="grid grid-cols-[auto_1fr_auto] items-center gap-6 border-b border-line py-5 transition-colors hover:bg-surface/60"
+            >
+              <StatusDot verdict={r.status} />
+              <div className="min-w-0">
+                <div className="truncate font-mono text-sm text-ink">{r.slug}</div>
+                <div className="mt-0.5 truncate font-mono text-[11px] text-dim">
+                  {r.source} · {r.date}
                 </div>
-                <div className="text-right font-mono text-sm tabular-nums">
-                  {fmt(r.netSharpe)}
-                  <div className="font-mono text-[10px] text-dim">NET SHARPE</div>
-                </div>
-              </li>
+              </div>
+              <div className="text-right font-mono text-sm tabular-nums">
+                {fmt(r.netSharpe)}
+                <div className="font-mono text-[10px] text-dim">NET SHARPE</div>
+              </div>
             </Reveal>
           ))}
         </ol>

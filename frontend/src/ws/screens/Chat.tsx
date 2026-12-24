@@ -2,17 +2,67 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Send } from "lucide-react";
-import { sendChat, listChats, loadChat, BRIDGE_START,
+import { sendChat, listChats, loadChat, BRIDGE_START, BRIDGE_ORIGIN,
          type ChatSummary } from "../../lib/chatClient";
+import { httpUrl } from "../../content/urls";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
 interface Msg { role: "user" | "assistant"; text: string }
 
-// replies are untrusted: only http(s) and bridge-relative image sources
-// render; anything else degrades to its alt text
+function isBridgeAttachment(src: string): boolean {
+  let url: URL;
+  if (src.startsWith("/") && !src.startsWith("//")) {
+    try {
+      url = new URL(src, "http://bridge.invalid");
+    } catch {
+      return false;
+    }
+    if (url.origin !== "http://bridge.invalid") return false;
+  } else {
+    if (!BRIDGE_ORIGIN) return false;
+    try {
+      url = new URL(src);
+    } catch {
+      return false;
+    }
+    if (url.origin !== BRIDGE_ORIGIN) return false;
+  }
+  if (!url.pathname.startsWith("/attachments/")) return false;
+  const rest = url.pathname.slice("/attachments/".length);
+  if (!rest) return false;
+  // Reject traversal segments (including percent-encoded . / .. / \)
+  const segments = rest.split("/");
+  for (const seg of segments) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return false;
+    }
+    if (!decoded || decoded === "." || decoded === ".." || decoded.includes("\\") || decoded.includes("/")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// replies are untrusted: only /attachments/ images from the configured
+// bridge origin (or relative /attachments/ paths) render; anything else
+// degrades to its alt text
 function SafeImg({ src, alt }: { src?: string; alt?: string }) {
-  if (!src || !/^(https?:\/\/|\/(?!\/))/.test(src)) return <span>{alt}</span>;
+  if (!src || !isBridgeAttachment(src)) return <span>{alt}</span>;
   return <img src={src} alt={alt ?? ""} loading="lazy" />;
+}
+
+// only http(s) links open externally; unsafe schemes render as plain text
+function SafeLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+  const safe = httpUrl(href);
+  if (!safe) return <span>{children}</span>;
+  return (
+    <a href={safe} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
 }
 
 export default function Chat() {
@@ -20,8 +70,9 @@ export default function Chat() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  // null = the bridge didn't answer, so history availability is unknown
-  const [history, setHistory] = useState<ChatSummary[] | null>([]);
+  // undefined = loading, null = bridge didn't answer, [] = loaded empty
+  const [history, setHistory] = useState<ChatSummary[] | null | undefined>(undefined);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
@@ -54,6 +105,8 @@ export default function Chat() {
 
   async function openChat(id: string) {
     const gen = ++genRef.current;
+    setWaiting(false);
+    setHistoryError(null);
     const saved = await loadChat(id);
     if (genRef.current !== gen) return;
     // an unloadable transcript must not replace the view with a blank chat;
@@ -63,6 +116,8 @@ export default function Chat() {
     if (saved === null) {
       setMessages([]);
       setSessionId(null);
+      setShowHistory(false);
+      setHistoryError("Couldn't load that conversation — it may have been deleted or the bridge is offline.");
       return;
     }
     setMessages(saved);
@@ -72,6 +127,8 @@ export default function Chat() {
 
   function newChat() {
     genRef.current++;
+    setWaiting(false);
+    setHistoryError(null);
     setMessages([]);
     setSessionId(null);
     setShowHistory(false);
@@ -81,12 +138,13 @@ export default function Chat() {
     const text = input.trim();
     if (!text || waiting) return;
     setInput("");
+    setHistoryError(null);
     setMessages((m) => [...m, { role: "user", text }]);
     setWaiting(true);
     const gen = ++genRef.current;
     const out = await sendChat(text, sessionId);
-    setWaiting(false);
     if (genRef.current !== gen) return; // conversation switched mid-flight
+    setWaiting(false);
     if (out.ok) {
       setSessionId(out.sessionId);
       setMessages((m) => [...m, { role: "assistant", text: out.reply }]);
@@ -117,7 +175,7 @@ export default function Chat() {
           aria-expanded={showHistory}
           className="text-dim transition-colors hover:text-ink"
         >
-          HISTORY ({history === null ? "—" : history.length})
+          HISTORY ({history === undefined ? "…" : history === null ? "—" : history.length})
         </button>
         <button
           type="button"
@@ -128,9 +186,19 @@ export default function Chat() {
         </button>
       </div>
 
+      {historyError && (
+        <p role="alert" className="mt-2 font-mono text-[11px] text-fail">
+          {historyError}
+        </p>
+      )}
+
       {showHistory && (
         <ul className="mt-2 max-h-48 overflow-y-auto border border-line bg-surface/30">
-          {history === null ? (
+          {history === undefined ? (
+            <li className="px-4 py-2 font-mono text-[11px] text-dim">
+              Loading saved conversations…
+            </li>
+          ) : history === null ? (
             <li className="px-4 py-2 font-mono text-[11px] text-dim">
               Can't load chats — is the bridge running?{" "}
               <code className="text-ink">{BRIDGE_START}</code>
@@ -179,6 +247,7 @@ export default function Chat() {
                   remarkPlugins={[remarkGfm]}
                   components={{
                     img: ({ src, alt }) => <SafeImg src={src} alt={alt} />,
+                    a: ({ href, children }) => <SafeLink href={href}>{children}</SafeLink>,
                   }}
                 >
                   {m.text}

@@ -128,6 +128,112 @@ describe("Chat screen", () => {
     expect(srcs).toEqual(["/attachments/ok.png"]);
     expect(document.body.innerHTML).not.toContain("evil.example");
   });
+
+  it("blocks third-party and non-attachment image sources", async () => {
+    vi.mocked(sendChat).mockResolvedValue({
+      ok: true,
+      reply:
+        "![thirdparty](https://evil.example/tracker.png) " +
+        "![local](http://127.0.0.1:8787/api/chats) " +
+        "![rel](/other.png) " +
+        "![ok](http://127.0.0.1:8787/attachments/plot.png)",
+      sessionId: "s1",
+    });
+    render(<Chat />);
+    await ask("show it");
+    await waitFor(() =>
+      expect(document.querySelector(".md img")).not.toBeNull());
+    const srcs = [...document.querySelectorAll(".md img")]
+      .map(img => img.getAttribute("src"));
+    expect(srcs).toEqual(["http://127.0.0.1:8787/attachments/plot.png"]);
+    expect(document.body.innerHTML).not.toContain("evil.example");
+  });
+
+  it("renders only http(s) markdown links with rel=noopener noreferrer", async () => {
+    vi.mocked(sendChat).mockResolvedValue({
+      ok: true,
+      reply: "[good](https://example.com) [bad](javascript:alert(1)) [mail](mailto:a@b.com)",
+      sessionId: "s1",
+    });
+    render(<Chat />);
+    await ask("links");
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "good" })).toBeInTheDocument());
+    const good = screen.getByRole("link", { name: "good" });
+    expect(good).toHaveAttribute("href", "https://example.com/");
+    expect(good).toHaveAttribute("target", "_blank");
+    expect(good).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.queryByRole("link", { name: "bad" })).not.toBeInTheDocument();
+    expect(screen.getByText("bad")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "mail" })).not.toBeInTheDocument();
+    expect(screen.getByText("mail")).toBeInTheDocument();
+  });
+
+  it("blocks path-traversal attachment image sources", async () => {
+    vi.mocked(sendChat).mockResolvedValue({
+      ok: true,
+      reply:
+        "![a](/attachments/../api/chats) " +
+        "![b](http://127.0.0.1:8787/attachments/../api/chats) " +
+        "![c](http://127.0.0.1:8787/attachments/%2e%2e/api/chats) " +
+        "![d](/\\evil.example/attachments/x.png) " +
+        "![ok](/attachments/ok.png)",
+      sessionId: "s1",
+    });
+    render(<Chat />);
+    await ask("show it");
+    await waitFor(() =>
+      expect(document.querySelector(".md img")).not.toBeNull());
+    const srcs = [...document.querySelectorAll(".md img")]
+      .map(img => img.getAttribute("src"));
+    expect(srcs).toEqual(["/attachments/ok.png"]);
+  });
+
+  it("resets waiting when opening a saved chat mid-flight", async () => {
+    vi.mocked(listChats).mockResolvedValue([savedChat("old", "Old chat")]);
+    vi.mocked(loadChat).mockResolvedValue([
+      { role: "user", text: "old q" },
+      { role: "assistant", text: "old a" },
+    ]);
+    vi.mocked(sendChat).mockImplementation(() => new Promise(() => {}));
+    render(<Chat />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /HISTORY \(1\)/ })).toBeInTheDocument());
+    await ask("pending");
+    expect(screen.getByText("thinking…")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /HISTORY \(1\)/ }));
+    await userEvent.click(screen.getByText("Old chat"));
+    await waitFor(() => expect(screen.getByText("old a")).toBeInTheDocument());
+    expect(screen.queryByText("thinking…")).not.toBeInTheDocument();
+  });
+
+  it("resets waiting on NEW CHAT and ignores an abandoned in-flight reply", async () => {
+    let resolveFirst!: (v: ChatOutcome) => void;
+    let resolveSecond!: (v: ChatOutcome) => void;
+    vi.mocked(sendChat)
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+    render(<Chat />);
+    await ask("first");
+    expect(screen.getByText("thinking…")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "NEW CHAT" }));
+    expect(screen.queryByText("thinking…")).not.toBeInTheDocument();
+
+    await ask("second");
+    expect(screen.getByText("thinking…")).toBeInTheDocument();
+
+    // abandoned first request finishes; must NOT clear waiting for second
+    resolveFirst({ ok: true, reply: "stale", sessionId: "s1" });
+    await Promise.resolve();
+    expect(screen.getByText("thinking…")).toBeInTheDocument();
+    expect(screen.queryByText("stale")).not.toBeInTheDocument();
+
+    resolveSecond({ ok: true, reply: "fresh", sessionId: "s2" });
+    await waitFor(() => expect(screen.getByText("fresh")).toBeInTheDocument());
+    expect(screen.queryByText("thinking…")).not.toBeInTheDocument();
+  });
 });
 
 describe("Chat history", () => {
@@ -260,6 +366,35 @@ describe("Chat history", () => {
     await waitFor(() => expect(
       screen.getByText(/Ask about your research/)).toBeInTheDocument());
     expect(screen.queryByText("old question")).not.toBeInTheDocument();
+  });
+
+  it("shows loading state while listChats is pending", async () => {
+    let resolveList!: (v: ChatSummary[] | null) => void;
+    vi.mocked(listChats).mockImplementation(
+      () => new Promise((resolve) => { resolveList = resolve; }));
+    render(<Chat />);
+    const toggle = screen.getByRole("button", { name: /HISTORY \(…\)/ });
+    await userEvent.click(toggle);
+    expect(screen.getByText(/Loading saved conversations…/)).toBeInTheDocument();
+    resolveList([]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /HISTORY \(0\)/ })).toBeInTheDocument());
+  });
+
+  it("shows an alert, closes history drawer on failed openChat, and clears on submit", async () => {
+    vi.mocked(listChats).mockResolvedValue([savedChat("gone", "Deleted chat")]);
+    vi.mocked(loadChat).mockResolvedValue(null);
+    vi.mocked(sendChat).mockResolvedValue({ ok: true, reply: "ok", sessionId: "s2" });
+    render(<Chat />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /HISTORY \(1\)/ })).toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: /HISTORY \(1\)/ }));
+    await userEvent.click(screen.getByText("Deleted chat"));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /HISTORY \(1\)/ })).toHaveAttribute("aria-expanded", "false");
+
+    await ask("new msg");
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("marks history as unavailable when the bridge can't be reached", async () => {

@@ -36,41 +36,136 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+function str(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function nullableStr(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function nullableFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function reportsBySlug(value: unknown): Record<string, Report> {
   if (!isObject(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value).filter(
-      (entry): entry is [string, Report] => isObject(entry[1]) && Array.isArray(entry[1].metrics),
-    ),
-  );
+  const out: Record<string, Report> = {};
+  for (const [slug, entry] of Object.entries(value)) {
+    if (!isObject(entry) || !Array.isArray(entry.metrics)) continue;
+    const metrics = entry.metrics
+      .filter(isObject)
+      .filter(
+        (m) =>
+          typeof m.label === "string" &&
+          typeof m.strategy === "string" &&
+          typeof m.benchmark === "string",
+      )
+      .map((m) => ({
+        label: m.label as string,
+        strategy: m.strategy as string,
+        benchmark: m.benchmark as string,
+      }));
+    out[slug] = {
+      text: str(entry.text),
+      metrics,
+    };
+  }
+  return out;
 }
 
 export function loadWorkspace(raw: unknown): Workspace {
-  if (!raw || typeof raw !== "object") return empty;
-  const w = raw as Partial<Workspace>;
-  const specs = (Array.isArray(w.specs) ? w.specs : [])
-    .filter((s) => s && typeof s === "object" && typeof s.slug === "string" && s.slug.length > 0)
+  if (!isObject(raw)) return empty;
+  const specs: SpecSummary[] = (Array.isArray(raw.specs) ? raw.specs : [])
+    .filter((s): s is Record<string, unknown> => isObject(s) && typeof s.slug === "string" && s.slug.length > 0)
     .map((s) => ({
-      ...s,
+      slug: s.slug as string,
+      title: nullableStr(s.title),
+      claim: nullableStr(s.claim),
       universe: Array.isArray(s.universe)
-        ? s.universe
-        : s.universe
-          ? [String(s.universe)]
+        ? s.universe.filter((u): u is string => typeof u === "string")
+        : typeof s.universe === "string" && s.universe
+          ? [s.universe]
           : [],
+      bar: nullableStr(s.bar),
+      signal: nullableStr(s.signal),
+      entry: nullableStr(s.entry),
+      exit: nullableStr(s.exit),
+      direction: nullableStr(s.direction),
+      status: nullableStr(s.status),
+      hasCode: s.hasCode === true,
+      raw: str(s.raw),
+      rawTruncated: typeof s.rawTruncated === "boolean" ? s.rawTruncated : undefined,
+    }));
+  const articles: Article[] = (Array.isArray(raw.articles) ? raw.articles : [])
+    .filter(isObject)
+    .map((a) => ({
+      slug: nullableStr(a.slug),
+      title: nullableStr(a.title),
+      source: nullableStr(a.source),
+      url: nullableStr(a.url),
+      posted: nullableStr(a.posted),
+      stage: nullableStr(a.stage),
+      blurb: str(a.blurb),
+      triageScore: nullableFiniteNumber(a.triageScore),
+    }));
+  const triage: TriageRow[] = (Array.isArray(raw.triage) ? raw.triage : [])
+    .filter(isObject)
+    .map((t) => ({
+      slug: nullableStr(t.slug),
+      title: nullableStr(t.title),
+      url: nullableStr(t.url),
+      claim: str(t.claim),
+      assetClass: nullableStr(t.assetClass),
+      score: nullableFiniteNumber(t.score),
+      redFlags: stringList(t.redFlags),
+      missing: stringList(t.missing),
+      reason: str(t.reason),
+    }));
+  const runs: RunRow[] = (Array.isArray(raw.runs) ? raw.runs : [])
+    .filter(isObject)
+    .map((r) => ({
+      slug: nullableStr(r.slug),
+      lane: r.lane === "external" ? "external" : "article",
+      status: nullableStr(r.status),
+      netSharpe: nullableFiniteNumber(r.netSharpe),
+      beatsNull: typeof r.beatsNull === "boolean" ? r.beatsNull : null,
+      date: str(r.date),
+      runAt: typeof r.runAt === "string" ? r.runAt : undefined,
+      repo: typeof r.repo === "string" ? r.repo : undefined,
+      artifactPath: typeof r.artifactPath === "string" ? r.artifactPath : undefined,
+      artifactKey: typeof r.artifactKey === "string" ? r.artifactKey : undefined,
+      flags: stringList(r.flags),
+      error: nullableStr(r.error),
+    }));
+  const failed: FailedRow[] = (Array.isArray(raw.failed) ? raw.failed : [])
+    .filter(isObject)
+    .map((f) => ({
+      slug: str(f.slug),
+      error: str(f.error),
+    }));
+  const catalog: CatalogEntry[] = (Array.isArray(raw.catalog) ? raw.catalog : [])
+    .filter(isObject)
+    .map((c) => ({
+      id: str(c.id),
+      title: nullableStr(c.title),
+      provider: str(c.provider),
+      tags: stringList(c.tags),
+      frequency: nullableStr(c.frequency),
+      coverageStart: nullableStr(c.coverageStart),
+      license: nullableStr(c.license),
+      notes: nullableStr(c.notes),
+      fallback: nullableStr(c.fallback),
     }));
   return {
-    articles: Array.isArray(w.articles) ? w.articles : [],
-    triage: (Array.isArray(w.triage) ? w.triage : [])
-      .filter(isObject)
-      .map((t) => ({ ...t, redFlags: stringList(t.redFlags), missing: stringList(t.missing) })),
+    articles,
+    triage,
     specs,
-    runs: Array.isArray(w.runs) ? w.runs : [],
-    reports: reportsBySlug(w.reports),
-    failed: Array.isArray(w.failed) ? w.failed : [],
-    catalog: (Array.isArray(w.catalog) ? w.catalog : [])
-      .filter(isObject)
-      .map((c) => ({ ...c, tags: stringList(c.tags) })),
-    catalogCount: w.catalogCount ?? 0,
+    runs,
+    reports: reportsBySlug(raw.reports),
+    failed,
+    catalog,
+    catalogCount: typeof raw.catalogCount === "number" && Number.isFinite(raw.catalogCount) ? raw.catalogCount : 0,
   };
 }
 

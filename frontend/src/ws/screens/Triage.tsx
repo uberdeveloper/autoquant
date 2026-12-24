@@ -12,7 +12,7 @@ export default function Triage() {
   const rows = useMemo(
     () =>
       [...workspace.triage]
-        .filter((t) => (t.score ?? -1) >= minScoreNum)
+        .filter((t) => (t.score == null ? minScoreNum <= 0 : t.score >= minScoreNum))
         .sort((a, b) => (b.score ?? -1) - (a.score ?? -1)),
     [minScoreNum],
   );
@@ -48,8 +48,8 @@ export default function Triage() {
         )
       ) : (
         <ol className="mt-8 space-y-4">
-          {rows.map((t) => (
-            <li key={t.slug} className="border border-line bg-surface/40 p-6">
+          {rows.map((t, index) => (
+            <li key={`${t.slug ?? t.url ?? "idea"}-${index}`} className="border border-line bg-surface/40 p-6">
               <div className="flex items-baseline justify-between gap-4">
                 <h2 className="min-w-0 text-lg font-light">{t.title}</h2>
                 <span className="shrink-0 font-mono text-2xl tabular-nums text-accent">
@@ -67,13 +67,13 @@ export default function Triage() {
                     {t.assetClass}
                   </span>
                 )}
-                {t.redFlags.map((f) => (
-                  <span key={f} className="border border-fail/50 px-2 py-0.5 font-mono text-[10px] text-fail">
+                {t.redFlags.map((f, fi) => (
+                  <span key={`${f}-${fi}`} className="border border-fail/50 px-2 py-0.5 font-mono text-[10px] text-fail">
                     flag: {f}
                   </span>
                 ))}
-                {t.missing.map((m) => (
-                  <span key={m} className="border border-line px-2 py-0.5 font-mono text-[10px] text-dim">
+                {t.missing.map((m, mi) => (
+                  <span key={`${m}-${mi}`} className="border border-line px-2 py-0.5 font-mono text-[10px] text-dim">
                     missing: {m}
                   </span>
                 ))}

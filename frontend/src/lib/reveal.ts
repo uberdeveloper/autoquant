@@ -17,7 +17,12 @@ export function useRevealRoot() {
     }
     const io = new IntersectionObserver(
       (entries) =>
-        entries.forEach((e) => e.isIntersecting && e.target.classList.add("in")),
+        entries.forEach((e) => {
+          if (e.isIntersecting) {
+            e.target.classList.add("in");
+            io.unobserve(e.target);
+          }
+        }),
       { threshold: 0.15 },
     );
     targets.forEach((el) => io.observe(el));
