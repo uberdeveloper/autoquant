@@ -581,7 +581,7 @@ def record_to_runs_db(spec: dict, out: dict, run_type: str, data_source: str,
         "cagr": full_m.get("cagr"),
         "net_sharpe": full_m.get("sharpe"),
         "gross_sharpe": out.get("gross", {}).get("sharpe"),
-        "max_drawdown": full_m.get("max_drawdown"),
+        "max_drawdown": full_m.get("max_dd"),
         "turnover_annual": full_m.get("trades"), # trades proxy
         "win_rate": full_m.get("win_rate"),
         "is_sharpe": is_m.get("sharpe"),
@@ -656,7 +656,7 @@ def run_cli(argv: list[str] | None = None) -> int:
 
             sh = f"{out['full'].get('sharpe', 0.0):.2f}"
             cg = f"{out['full'].get('cagr', 0.0)*100:.1f}%" if out['full'].get('cagr') is not None else "N/A"
-            dd = f"{out['full'].get('max_drawdown', 0.0)*100:.1f}%" if out['full'].get('max_drawdown') is not None else "N/A"
+            dd = f"{out['full'].get('max_dd', 0.0)*100:.1f}%" if out['full'].get('max_dd') is not None else "N/A"
             print(f"{peer_id:<20} {peer_label:<25} {sh:<10} {cg:<10} {dd:<10}")
 
         return 0
