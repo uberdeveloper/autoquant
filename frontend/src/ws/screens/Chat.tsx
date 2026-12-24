@@ -181,7 +181,9 @@ export default function Chat() {
           aria-label="Send message"
           className="flex items-center gap-2 bg-accent px-5 py-3 font-mono text-xs font-medium tracking-widest text-bg transition-opacity disabled:opacity-40"
         >
-          <Send className="h-3.5 w-3.5" /> SEND
+          {/* icon-only below sm so the placeholder fits narrow inputs */}
+          <Send className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">SEND</span>
         </button>
       </form>
     </div>

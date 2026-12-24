@@ -57,6 +57,18 @@ describe("Chat screen", () => {
     await waitFor(() => expect(screen.getByText("7 backtests")).toBeInTheDocument());
   });
 
+  it("hides the SEND label below sm so the message input keeps its width", () => {
+    render(<Chat />);
+    const button = screen.getByLabelText("Send message");
+    const label = screen.getByText("SEND");
+    // jsdom has no layout, so this pins the DOM contract the stylesheet acts
+    // on: below sm the send button collapses to its icon and the full
+    // "Ask about your research…" placeholder fits the remaining input width
+    // (verified in a real browser at 375px).
+    expect(label).toHaveClass("hidden", "sm:inline");
+    expect(button).toContainElement(label);
+  });
+
   it("renders markdown in the reply — bold, lists, tables", async () => {
     vi.mocked(sendChat).mockResolvedValue({
       ok: true,
